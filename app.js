@@ -11,11 +11,14 @@ app.use(express.json());
 app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/rooms', require('./routes/roomRoutes'));
 app.use('/api/tenants', require('./routes/tenantRoutes'));
+app.use('/api/dashboard', require('./routes/dashboardRoutes'));
 
 // Routes Bagian Riki
 app.use('/api/invoices', require('./routes/invoiceRoutes'));
 app.use('/api/payments', require('./routes/paymentRoutes'));
 app.use('/api/jobs', require('./routes/jobRoutes'));
+app.use('/api/reports', require('./routes/reportRoutes'));
+app.use('/api/tenant/dashboard', require('./routes/tenantDashboardRoutes'));
 
 // Root endpoint test
 app.get('/', (req, res) => {

@@ -4,7 +4,10 @@ const Invoice = require('../models/Invoice');
 // Fungsi mencatat pembayaran
 const createPayment = async (req, res) => {
   try {
-    const { nominal, tanggalBayar, metode, urlBukti } = req.body;
+    const nominal = Number(req.body.nominal ?? req.body.jumlah);
+    const tanggalBayar = req.body.tanggalBayar || req.body.tanggal;
+    const metode = req.body.metode;
+    const urlBukti = req.body.urlBukti || req.body.buktiNama || null;
     const invoiceId = req.params.id;
 
     // 1. Cari tagihan berdasarkan ID

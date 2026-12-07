@@ -1,8 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const { createPayment } = require('../controllers/paymentController');
+const { protect, authorize } = require('../middlewares/authMiddleware');
+const invoiceController = require('../controllers/invoiceController');
 
 // POST /api/invoices/:id/payments
-router.post('/:id/payments', createPayment);
+router.use(protect);
+router.get('/me', invoiceController.getMyInvoices);
+router.get('/', authorize('pemilik'), invoiceController.getInvoices);
+router.get('/:id', invoiceController.getInvoice);
+router.post('/:id/payments', authorize('pemilik'), createPayment);
 
 module.exports = router;

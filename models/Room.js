@@ -4,6 +4,10 @@ const roomSchema = new mongoose.Schema({
     ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     nomorKamar: { type: String, required: true },
     tipe: { type: String, required: true },
+    lantai: { type: Number, default: 1 },
+    ukuran: { type: String },
+    deposit: { type: Number, default: 0 },
+    utilitas: { type: String, default: 'token' },
     harga: { type: Number, required: true },
     fasilitas: [String],
     status: { 
@@ -11,7 +15,8 @@ const roomSchema = new mongoose.Schema({
         enum: ['tersedia', 'terisi', 'perbaikan'], 
         default: 'tersedia' 
     },
-    catatan: { type: String }
+    catatan: { type: String },
+    photos: [{ type: String }] 
 }, { timestamps: true });
 
 // Aturan bisnis: Nomor kamar harus unik dalam satu kos

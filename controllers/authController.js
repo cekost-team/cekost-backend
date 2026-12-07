@@ -2,6 +2,14 @@ const User = require('../models/User');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
+const publicRole = (role) => role === 'pemilik' ? 'owner' : role === 'penghuni' ? 'tenant' : role;
+const publicUser = (user) => ({
+    id: user._id,
+    name: user.nama,
+    email: user.email,
+    role: publicRole(user.role)
+});
+
 // Fungsi helper untuk generate JWT Token
 const generateToken = (id, role) => {
     return jwt.sign({ id, role }, process.env.JWT_SECRET, {
@@ -13,7 +21,8 @@ const generateToken = (id, role) => {
 // @route   POST /api/auth/register
 const register = async (req, res) => {
     try {
-        const { nama, email, password, telepon, role } = req.body;
+        const { nama, name, email, password, telepon, phone, role } = req.body;
+        const displayName = nama || name;
 
         // Cek apakah email sudah terdaftar
         const userExists = await User.findOne({ email });
@@ -27,11 +36,11 @@ const register = async (req, res) => {
 
         // Buat user baru
         const user = await User.create({
-            nama,
+            nama: displayName,
             email,
             password: hashedPassword,
-            telepon,
-            role: role || 'pemilik' // Default owner jika tidak diisi
+            telepon: telepon || phone,
+            role: role === 'tenant' ? 'penghuni' : role === 'owner' ? 'pemilik' : (role || 'pemilik')
         });
 
         if (user) {
@@ -39,11 +48,8 @@ const register = async (req, res) => {
                 success: true,
                 message: 'Registrasi berhasil',
                 data: {
-                    _id: user._id,
-                    nama: user.nama,
-                    email: user.email,
-                    role: user.role,
-                    token: generateToken(user._id, user.role)
+                    token: generateToken(user._id, user.role),
+                    user: publicUser(user)
                 }
             });
         } else {
@@ -76,11 +82,8 @@ const login = async (req, res) => {
             success: true,
             message: 'Login berhasil',
             data: {
-                _id: user._id,
-                nama: user.nama,
-                email: user.email,
-                role: user.role,
-                token: generateToken(user._id, user.role)
+                token: generateToken(user._id, user.role),
+                user: publicUser(user)
             }
         });
     } catch (error) {
@@ -93,7 +96,7 @@ const login = async (req, res) => {
 const getMe = async (req, res) => {
     try {
         const user = await User.findById(req.user.id).select('-password');
-        res.json({ success: true, data: user });
+        res.json({ success: true, data: publicUser(user) });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

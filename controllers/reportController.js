@@ -1,0 +1,177 @@
+const Room = require('../models/Room');
+const Invoice = require('../models/Invoice');
+const Payment = require('../models/Payment');
+const Expense = require('../models/Expense');
+const Tenant = require('../models/Tenant');
+
+const monthRange = (period) => {
+  if (/^\d{4}-\d{2}$/.test(period || '')) {
+    const [year, month] = period.split('-').map(Number);
+    return { start: new Date(year, month - 1, 1), end: new Date(year, month, 1) };
+  }
+  const year = Number(period) || new Date().getFullYear();
+  return { start: new Date(year, 0, 1), end: new Date(year + 1, 0, 1) };
+};
+
+exports.summary = async (req, res) => {
+  try {
+    const period = req.query.period || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const { start, end } = monthRange(period);
+    const rooms = await Room.find({ ownerId: req.user._id });
+    const roomIds = rooms.map((room) => room._id);
+    const invoices = await Invoice.find({ roomId: { $in: roomIds } });
+    const payments = await Payment.find({ invoiceId: { $in: invoices.map((invoice) => invoice._id) }, tanggalBayar: { $gte: start, $lt: end } });
+    const expenses = await Expense.find({ ownerId: req.user._id, tanggal: { $gte: start, $lt: end } });
+    const totalPemasukan = payments.reduce((sum, payment) => sum + payment.nominal, 0);
+    const totalPengeluaran = expenses.reduce((sum, expense) => sum + expense.nominal, 0);
+    const occupiedRooms = rooms.filter((room) => room.status === 'terisi').length;
+    const periodInvoices = invoices.filter((invoice) =>
+      period.length === 4
+        ? invoice.periode.startsWith(period)
+        : invoice.periode === period
+    );
+    const collectibility = {
+      totalCount: periodInvoices.length,
+      targetTagihan: 0,
+      tertagih: 0,
+      sisaTertunggak: 0,
+      persentaseTertagih: 0,
+      buckets: {
+        lunas: { count: 0, amount: 0 },
+        sebagian: { count: 0, amount: 0 },
+        belum_bayar: { count: 0, amount: 0 },
+        telat: { count: 0, amount: 0 }
+      }
+    };
+
+    for (const invoice of periodInvoices) {
+      const nominal = Number(invoice.nominal) || 0;
+      const terbayar = Number(invoice.jumlahTerbayar) || 0;
+      const sisa = Math.max(0, nominal - terbayar);
+      collectibility.targetTagihan += nominal;
+      collectibility.tertagih += terbayar;
+      collectibility.sisaTertunggak += sisa;
+
+      const status = invoice.status === 'belum bayar' ? 'belum_bayar' : invoice.status;
+      const bucket = collectibility.buckets[status];
+      if (bucket) {
+        bucket.count += 1;
+        bucket.amount += status === 'lunas' || status === 'sebagian' ? terbayar : sisa;
+      }
+    }
+
+    collectibility.persentaseTertagih = collectibility.targetTagihan
+      ? Math.round((collectibility.tertagih / collectibility.targetTagihan) * 100)
+      : 0;
+
+    res.json({
+      success: true,
+      data: {
+        period,
+        totalPemasukan,
+        paymentCount: payments.length,
+        prevPemasukan: 0,
+        prevPeriodLabel: '',
+        growthPercent: null,
+        totalPengeluaran,
+        expenseCount: expenses.length,
+        netProfit: totalPemasukan - totalPengeluaran,
+        profitMargin: totalPemasukan ? Math.round(((totalPemasukan - totalPengeluaran) / totalPemasukan) * 1000) / 10 : 0,
+        occupancyPct: rooms.length ? Math.round((occupiedRooms / rooms.length) * 100) : 0,
+        occupiedRooms,
+        totalRooms: rooms.length,
+        collectibility
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.monthlyIncome = async (req, res) => {
+  const year = Number(req.query.year) || new Date().getFullYear();
+  const rooms = await Room.find({ ownerId: req.user._id });
+  const invoices = await Invoice.find({ roomId: { $in: rooms.map((room) => room._id) } });
+  const payments = await Payment.find({ invoiceId: { $in: invoices.map((invoice) => invoice._id) } });
+  const expenses = await Expense.find({ ownerId: req.user._id });
+  const labels = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  const data = labels.map((label, index) => {
+    const prefix = `${year}-${String(index + 1).padStart(2, '0')}`;
+    return {
+      month: index + 1,
+      period: prefix,
+      label,
+      pemasukan: payments.filter((payment) => payment.tanggalBayar?.toISOString().slice(0, 7) === prefix).reduce((sum, payment) => sum + payment.nominal, 0),
+      pengeluaran: expenses.filter((expense) => expense.tanggal?.toISOString().slice(0, 7) === prefix).reduce((sum, expense) => sum + expense.nominal, 0)
+    };
+  });
+  res.json({ success: true, data });
+};
+
+exports.occupancy = async (req, res) => {
+  const rooms = await Room.find({ ownerId: req.user._id });
+  const occupied = rooms.filter((room) => room.status === 'terisi');
+  const available = rooms.filter((room) => room.status === 'tersedia');
+  const repair = rooms.filter((room) => room.status === 'perbaikan');
+  res.json({ success: true, data: {
+    period: req.query.period,
+    totalRooms: rooms.length,
+    occupiedCount: occupied.length,
+    availableCount: available.length,
+    repairCount: repair.length,
+    occupancyPct: rooms.length ? Math.round(occupied.length / rooms.length * 100) : 0,
+    availablePct: rooms.length ? Math.round(available.length / rooms.length * 100) : 0,
+    repairPct: rooms.length ? Math.round(repair.length / rooms.length * 100) : 0,
+    availableNumbers: available.map((room) => room.nomorKamar),
+    fullRevenue: rooms.reduce((sum, room) => sum + room.harga, 0),
+    vacantPotential: available.reduce((sum, room) => sum + room.harga, 0)
+  } });
+};
+
+exports.expenses = async (req, res) => {
+  const period = req.query.period || '';
+  const prefix = /^\d{4}-\d{2}$/.test(period) ? period : String(new Date().getFullYear());
+  const expenses = await Expense.find({ ownerId: req.user._id }).sort({ tanggal: -1 });
+  const items = expenses.filter((expense) => expense.tanggal?.toISOString().slice(0, prefix.length) === prefix).map((expense) => ({
+    id: expense._id,
+    tanggal: expense.tanggal.toISOString().slice(0, 10),
+    kategori: expense.kategori,
+    jumlah: expense.nominal,
+    keterangan: expense.deskripsi
+  }));
+  const total = items.reduce((sum, item) => sum + item.jumlah, 0);
+  const categories = ['Listrik','Air','Perbaikan','Kebersihan','Lainnya'].map((kategori) => {
+    const jumlah = items.filter((item) => item.kategori === kategori).reduce((sum, item) => sum + item.jumlah, 0);
+    return { kategori, jumlah, persentase: total ? Math.round(jumlah / total * 100) : 0 };
+  });
+  res.json({ success: true, data: { period, total, items, categories } });
+};
+
+exports.createExpense = async (req, res) => {
+  try {
+    const expense = await Expense.create({
+      ownerId: req.user._id,
+      kategori: req.body.kategori,
+      nominal: req.body.nominal ?? req.body.jumlah,
+      tanggal: req.body.tanggal,
+      deskripsi: req.body.keterangan || req.body.deskripsi || '',
+      roomId: req.body.roomId
+    });
+    res.status(201).json({ success: true, message: 'Pengeluaran berhasil dicatat', data: expense });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+exports.tenantDashboard = async (req, res) => {
+  const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' }).populate('roomId');
+  if (!tenant) return res.status(404).json({ success: false, message: 'Data penghuni tidak ditemukan' });
+  const invoice = await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: -1 });
+  const room = tenant.roomId;
+  res.json({ success: true, data: {
+    room: { number: room?.nomorKamar, type: room?.tipe, pricePerMonth: room?.harga, billingCycle: `Tiap tanggal ${tenant.tanggalJatuhTempo}`, entryDate: tenant.tanggalMasuk?.toISOString().slice(0, 10), status: tenant.status, facilities: room?.fasilitas || [] },
+    activeInvoice: invoice ? { id: invoice._id, period: invoice.periode, dueDate: invoice.jatuhTempo?.toISOString().slice(0, 10), amount: Math.max(0, invoice.nominal - invoice.jumlahTerbayar), status: invoice.status, daysLate: 0, includes: 'Sewa kamar' } : null,
+    bankAccount: { bankName: 'Bank Central Asia (BCA)', accountNumber: '8271 0492 88', accountHolder: 'Bambang Wijaya' },
+    lastPayment: null
+  } });
+};
