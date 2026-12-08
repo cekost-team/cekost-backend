@@ -21,11 +21,12 @@ const generateToken = (id, role) => {
 // @route   POST /api/auth/register
 const register = async (req, res) => {
     try {
-        const { nama, name, email, password, telepon, phone, role } = req.body;
+        const { nama, name, password, telepon, phone, role } = req.body;
+        const normalizedEmail = String(req.body.email || '').trim().toLowerCase();
         const displayName = nama || name;
 
         // Cek apakah email sudah terdaftar
-        const userExists = await User.findOne({ email });
+        const userExists = await User.findOne({ email: normalizedEmail });
         if (userExists) {
             return res.status(400).json({ success: false, message: 'Email sudah terdaftar!' });
         }
@@ -37,7 +38,7 @@ const register = async (req, res) => {
         // Buat user baru
         const user = await User.create({
             nama: displayName,
-            email,
+            email: normalizedEmail,
             password: hashedPassword,
             telepon: telepon || phone,
             role: role === 'tenant' ? 'penghuni' : role === 'owner' ? 'pemilik' : (role || 'pemilik')
@@ -64,7 +65,8 @@ const register = async (req, res) => {
 // @route   POST /api/auth/login
 const login = async (req, res) => {
     try {
-        const { email, password } = req.body;
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const { password } = req.body;
 
         // Cari user berdasarkan email
         const user = await User.findOne({ email });

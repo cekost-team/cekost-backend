@@ -24,9 +24,10 @@ exports.getSummary = async (req, res) => {
     
     const rooms = await Room.find({ ownerId: req.user._id }).lean();
     const roomIds = rooms.map((room) => room._id);
+    const roomMap = new Map(rooms.map((room) => [room._id.toString(), room]));
     
     const tenants = await Tenant.find({ roomId: { $in: roomIds }, status: 'aktif' }).lean();
-    const tenantMap = new Map(tenants.map(t => [t.roomId?.toString(), t]));
+    const tenantMap = new Map(tenants.map((tenant) => [tenant.roomId?.toString(), tenant]));
     
     const invoices = await Invoice.find({ roomId: { $in: roomIds } }).lean();
     const currentMonthInvoices = invoices.filter(inv => 
@@ -49,23 +50,37 @@ exports.getSummary = async (req, res) => {
     const incomeTarget = 17000000;
     
     // Urgent invoices (overdue or partial)
+    const getInvoiceStatus = (invoice) => {
+      if (invoice.jumlahTerbayar >= invoice.nominal) return 'lunas';
+      if (new Date(invoice.jatuhTempo) < new Date()) return 'telat';
+      if (invoice.jumlahTerbayar > 0) return 'sebagian';
+      return 'belum_bayar';
+    };
+
     const urgentInvoices = currentMonthInvoices
-      .filter(inv => inv.status === 'telat' || inv.status === 'sebagian' || inv.status === 'belum_bayar')
-      .map(inv => {
+      .map((inv) => {
         const tenant = tenantMap.get(inv.roomId?.toString());
+        const room = roomMap.get(inv.roomId?.toString());
+        const status = getInvoiceStatus(inv);
+        if (status === 'lunas') return null;
         return {
           id: inv._id,
-          tenantName: tenant?.nama || 'Unknown',
-          roomNumber: inv.nomorKamar || '?',
-          roomType: tenant?.kamarTipe || 'Standard',
+          tenantName: tenant?.namaLengkap || 'Unknown',
+          tenantNama: tenant?.namaLengkap || 'Unknown',
+          tenantPhone: tenant?.telepon || '',
+          noHp: tenant?.telepon || '',
+          roomNumber: room?.nomorKamar || '?',
+          roomType: room?.tipe || 'Standard',
           amount: inv.nominal - (inv.jumlahTerbayar || 0),
           totalAmount: inv.nominal,
           dueDate: inv.jatuhTempo?.toISOString?.().slice(0, 10) || inv.jatuhTempo,
-          daysLate: inv.status === 'telat' ? Math.ceil((new Date() - new Date(inv.jatuhTempo)) / (1000*60*60*24)) : 0,
-          status: inv.status,
-          note: inv.keterangan || '',
+          periode: inv.periode,
+          daysLate: status === 'telat' ? Math.max(1, Math.ceil((new Date() - new Date(inv.jatuhTempo)) / (1000*60*60*24))) : 0,
+          status,
+          note: '',
         };
       })
+      .filter(Boolean)
       .sort((a, b) => b.daysLate - a.daysLate);
     
     const totalOverdue = urgentInvoices.reduce((sum, inv) => sum + inv.amount, 0);
@@ -78,11 +93,12 @@ exports.getSummary = async (req, res) => {
       .map(p => {
         const inv = invoices.find(i => i._id.toString() === p.invoiceId?.toString());
         const tenant = inv ? tenantMap.get(inv.roomId?.toString()) : null;
+        const room = inv ? roomMap.get(inv.roomId?.toString()) : null;
         return {
           id: p._id,
-          tenantName: tenant?.nama || 'Unknown',
-          roomNumber: inv?.nomorKamar || '?',
-          roomFloor: inv?.lantai || 1,
+          tenantName: tenant?.namaLengkap || 'Unknown',
+          roomNumber: room?.nomorKamar || '?',
+          roomFloor: room?.lantai || 1,
           amount: p.nominal,
           method: p.metode || 'Transfer',
           date: p.tanggalBayar?.toISOString?.() || p.tanggalBayar,
@@ -94,14 +110,15 @@ exports.getSummary = async (req, res) => {
     const roomMosaic = rooms.map(room => {
       const tenant = tenantMap.get(room._id.toString());
       const inv = currentMonthInvoices.find(i => i.roomId?.toString() === room._id.toString());
+      const invoiceStatus = inv ? getInvoiceStatus(inv) : null;
       return {
         number: room.nomorKamar,
-        tenant: tenant?.nama || (room.status === 'tersedia' ? 'Siap Huni' : 'Unknown'),
+        tenant: tenant?.namaLengkap || (room.status === 'tersedia' ? 'Siap Huni' : 'Unknown'),
         floor: room.lantai,
         type: room.tipe,
         price: room.harga,
-        status: room.status === 'terisi' && inv ? inv.status : room.status,
-        note: inv && inv.status !== 'lunas' ? `Sisa ${inv.nominal - (inv.jumlahTerbayar || 0)}` : '',
+        status: room.status === 'terisi' && invoiceStatus ? invoiceStatus : room.status,
+        note: inv && invoiceStatus !== 'lunas' ? `Sisa ${inv.nominal - (inv.jumlahTerbayar || 0)}` : '',
       };
     });
     
