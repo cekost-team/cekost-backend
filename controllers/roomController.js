@@ -1,6 +1,41 @@
 const Room = require('../models/Room');
 const Tenant = require('../models/Tenant');
 
+const normalizeFacilities = (facilities) => {
+  if (!Array.isArray(facilities)) return [];
+
+  const seen = new Set();
+  return facilities.reduce((result, facility) => {
+    const name = typeof facility === 'string'
+      ? facility.trim()
+      : typeof facility?.name === 'string'
+        ? facility.name.trim()
+        : '';
+    if (!name || seen.has(name.toLowerCase())) return result;
+    seen.add(name.toLowerCase());
+
+    const parsedPrice = Number(typeof facility === 'string' ? 0 : facility.extraPrice);
+    result.push({
+      name,
+      extraPrice: Number.isFinite(parsedPrice) ? Math.max(0, parsedPrice) : 0,
+      isCustom: typeof facility === 'string' ? false : Boolean(facility.isCustom)
+    });
+    return result;
+  }, []);
+};
+
+const nonNegativeNumber = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+};
+
+const utilityFlatFee = (utilitas) => utilitas === 'iuran' ? 75000 : 0;
+
+const calculateMonthlyRent = (baseRent, utilitas, facilities) =>
+  nonNegativeNumber(baseRent) +
+  utilityFlatFee(utilitas) +
+  facilities.reduce((total, facility) => total + facility.extraPrice, 0);
+
 const toFrontendRoom = async (room) => {
   const tenant = await Tenant.findOne({ roomId: room._id, status: 'aktif' });
   return {
@@ -10,9 +45,10 @@ const toFrontendRoom = async (room) => {
     lantai: Number(room.lantai) || 1,
     ukuran: room.ukuran || '',
     harga: room.harga,
+    hargaDasar: Number(room.hargaDasar ?? room.harga) || 0,
     deposit: room.deposit || 0,
     utilitas: room.utilitas || 'token',
-    fasilitas: room.fasilitas || [],
+    fasilitas: normalizeFacilities(room.fasilitas),
     status: room.status,
     catatan: room.catatan || '',
     penghuni: tenant ? tenant.namaLengkap : null
@@ -41,16 +77,20 @@ exports.getRoom = async (req, res) => {
 
 exports.createRoom = async (req, res) => {
   try {
+    const utilitas = req.body.utilitas || 'token';
+    const fasilitas = normalizeFacilities(req.body.fasilitas);
+    const hargaDasar = nonNegativeNumber(req.body.hargaDasar ?? req.body.harga);
     const room = await Room.create({
       ownerId: req.user._id,
       nomorKamar: req.body.nomor,
       tipe: req.body.tipe,
       lantai: req.body.lantai,
       ukuran: req.body.ukuran,
-      harga: req.body.harga,
+      hargaDasar,
+      harga: calculateMonthlyRent(hargaDasar, utilitas, fasilitas),
       deposit: req.body.deposit,
-      utilitas: req.body.utilitas,
-      fasilitas: req.body.fasilitas || [],
+      utilitas,
+      fasilitas,
       status: req.body.status || 'tersedia',
       catatan: req.body.catatan
     });
@@ -65,11 +105,25 @@ exports.updateRoom = async (req, res) => {
   try {
     const room = await Room.findOne({ _id: req.params.id, ownerId: req.user._id });
     if (!room) return res.status(404).json({ success: false, message: 'Kamar tidak ditemukan' });
-    const allowed = ['nomorKamar', 'tipe', 'lantai', 'ukuran', 'harga', 'deposit', 'utilitas', 'fasilitas', 'status', 'catatan'];
+    const allowed = ['nomorKamar', 'tipe', 'lantai', 'ukuran', 'deposit', 'status', 'catatan'];
     allowed.forEach((key) => {
       if (key === 'nomorKamar' && req.body.nomor !== undefined) room.nomorKamar = req.body.nomor;
       else if (req.body[key] !== undefined) room[key] = req.body[key];
     });
+
+    const utilitas = req.body.utilitas ?? room.utilitas;
+    const fasilitas = req.body.fasilitas !== undefined
+      ? normalizeFacilities(req.body.fasilitas)
+      : normalizeFacilities(room.fasilitas);
+    const hargaDasar = nonNegativeNumber(
+      req.body.hargaDasar ?? req.body.harga ?? room.hargaDasar ?? room.harga
+    );
+
+    room.utilitas = utilitas;
+    room.fasilitas = fasilitas;
+    room.hargaDasar = hargaDasar;
+    room.harga = calculateMonthlyRent(hargaDasar, utilitas, fasilitas);
+
     await room.save();
     res.json({ success: true, message: 'Data kamar berhasil diperbarui', data: await toFrontendRoom(room) });
   } catch (error) {
