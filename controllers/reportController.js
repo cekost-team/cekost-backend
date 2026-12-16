@@ -20,7 +20,11 @@ exports.summary = async (req, res) => {
     const rooms = await Room.find({ ownerId: req.user._id });
     const roomIds = rooms.map((room) => room._id);
     const invoices = await Invoice.find({ roomId: { $in: roomIds } });
-    const payments = await Payment.find({ invoiceId: { $in: invoices.map((invoice) => invoice._id) }, tanggalBayar: { $gte: start, $lt: end } });
+    const payments = await Payment.find({
+      invoiceId: { $in: invoices.map((invoice) => invoice._id) },
+      status: { $nin: ['PENDING_OWNER', 'REJECTED', 'menunggu_verifikasi', 'ditolak'] },
+      tanggalBayar: { $gte: start, $lt: end }
+    });
     const expenses = await Expense.find({ ownerId: req.user._id, tanggal: { $gte: start, $lt: end } });
     const totalPemasukan = payments.reduce((sum, payment) => sum + payment.nominal, 0);
     const totalPengeluaran = expenses.reduce((sum, expense) => sum + expense.nominal, 0);
@@ -52,7 +56,15 @@ exports.summary = async (req, res) => {
       collectibility.tertagih += terbayar;
       collectibility.sisaTertunggak += sisa;
 
-      const status = invoice.status === 'belum bayar' ? 'belum_bayar' : invoice.status;
+      const status = invoice.status === 'VERIFYING'
+        ? terbayar > 0
+          ? 'sebagian'
+          : new Date(invoice.jatuhTempo) < new Date()
+            ? 'telat'
+            : 'belum_bayar'
+        : invoice.status === 'belum bayar'
+          ? 'belum_bayar'
+          : invoice.status;
       const bucket = collectibility.buckets[status];
       if (bucket) {
         bucket.count += 1;
@@ -92,7 +104,10 @@ exports.monthlyIncome = async (req, res) => {
   const year = Number(req.query.year) || new Date().getFullYear();
   const rooms = await Room.find({ ownerId: req.user._id });
   const invoices = await Invoice.find({ roomId: { $in: rooms.map((room) => room._id) } });
-  const payments = await Payment.find({ invoiceId: { $in: invoices.map((invoice) => invoice._id) } });
+  const payments = await Payment.find({
+    invoiceId: { $in: invoices.map((invoice) => invoice._id) },
+    status: { $nin: ['PENDING_OWNER', 'REJECTED', 'menunggu_verifikasi', 'ditolak'] }
+  });
   const expenses = await Expense.find({ ownerId: req.user._id });
   const labels = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
   const data = labels.map((label, index) => {
@@ -164,14 +179,42 @@ exports.createExpense = async (req, res) => {
 };
 
 exports.tenantDashboard = async (req, res) => {
-  const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' }).populate('roomId');
+  const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' })
+    .populate({
+      path: 'roomId',
+      populate: {
+        path: 'ownerId',
+        select: 'nama namaKos telepon rekeningPembayaran qrisPembayaran'
+      }
+    });
   if (!tenant) return res.status(404).json({ success: false, message: 'Data penghuni tidak ditemukan' });
   const invoice = await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: -1 });
   const room = tenant.roomId;
+  const owner = room?.ownerId;
   res.json({ success: true, data: {
     room: { number: room?.nomorKamar, type: room?.tipe, pricePerMonth: room?.harga, billingCycle: `Tiap tanggal ${tenant.tanggalJatuhTempo}`, entryDate: tenant.tanggalMasuk?.toISOString().slice(0, 10), status: tenant.status, facilities: room?.fasilitas || [] },
-    activeInvoice: invoice ? { id: invoice._id, period: invoice.periode, dueDate: invoice.jatuhTempo?.toISOString().slice(0, 10), amount: Math.max(0, invoice.nominal - invoice.jumlahTerbayar), status: invoice.status, daysLate: 0, includes: 'Sewa kamar' } : null,
-    bankAccount: { bankName: 'Bank Central Asia (BCA)', accountNumber: '8271 0492 88', accountHolder: 'Bambang Wijaya' },
+    activeInvoice: invoice ? {
+      id: invoice._id,
+      period: invoice.periode,
+      dueDate: invoice.jatuhTempo?.toISOString().slice(0, 10),
+      amount: Math.max(0, invoice.nominal - invoice.jumlahTerbayar),
+      status: invoice.status === 'VERIFYING'
+        ? invoice.jumlahTerbayar > 0
+          ? 'sebagian'
+          : new Date(invoice.jatuhTempo) < new Date()
+            ? 'telat'
+            : 'belum bayar'
+        : invoice.status,
+      daysLate: 0,
+      includes: 'Sewa kamar'
+    } : null,
+    propertyName: owner?.namaKos || '',
+    ownerName: owner?.nama || '',
+    ownerPhone: owner?.telepon || '',
+    paymentMethods: {
+      bankAccounts: owner?.rekeningPembayaran || [],
+      qrCode: owner?.qrisPembayaran || null
+    },
     lastPayment: null
   } });
 };

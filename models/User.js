@@ -1,7 +1,21 @@
 const mongoose = require('mongoose');
 
+const bankAccountSchema = new mongoose.Schema({
+    bankName: { type: String, required: true, trim: true, maxlength: 60 },
+    accountNumber: { type: String, required: true, trim: true, maxlength: 40 },
+    accountHolder: { type: String, required: true, trim: true, maxlength: 100 }
+}, { _id: false });
+
+const qrPaymentSchema = new mongoose.Schema({
+    name: { type: String, trim: true, maxlength: 80, default: 'QR Pembayaran' },
+    imageData: { type: String, maxlength: 700000, required: true }
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
     nama: { type: String, required: true },
+    namaKos: { type: String, trim: true, maxlength: 80 },
+    rekeningPembayaran: { type: [bankAccountSchema], default: [] },
+    qrisPembayaran: { type: qrPaymentSchema, default: null },
     email: { type: String, required: true, unique: true, lowercase: true },
     password: { type: String, required: true },
     telepon: { type: String },

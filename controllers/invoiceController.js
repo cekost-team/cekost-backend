@@ -6,7 +6,10 @@ const statusFrontend = (status) => status === 'belum bayar' ? 'belum_bayar' : st
 const toFrontendInvoice = async (invoice) => {
   await invoice.populate('tenantId');
   await invoice.populate('roomId');
-  const payments = await Payment.find({ invoiceId: invoice._id }).sort({ tanggalBayar: 1 });
+  const payments = await Payment.find({
+    invoiceId: invoice._id,
+    status: { $nin: ['PENDING_OWNER', 'REJECTED', 'menunggu_verifikasi', 'ditolak'] }
+  }).sort({ tanggalBayar: 1 });
   const terbayar = invoice.jumlahTerbayar || 0;
   const jumlah = invoice.nominal || 0;
   let status = statusFrontend(invoice.status);

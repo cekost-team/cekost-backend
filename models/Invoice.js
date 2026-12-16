@@ -7,7 +7,7 @@ const invoiceSchema = new mongoose.Schema({
   nominal: { type: Number, required: true },
   jatuhTempo: { type: Date, required: true },
   jumlahTerbayar: { type: Number, default: 0 },
-  status: { type: String, enum: ['belum bayar', 'sebagian', 'lunas', 'telat'], default: 'belum bayar' }
+  status: { type: String, enum: ['belum bayar', 'sebagian', 'lunas', 'telat', 'VERIFYING'], default: 'belum bayar' }
 }, { timestamps: true });
 
 // Mencegah tagihan ganda per penghuni di bulan yang sama

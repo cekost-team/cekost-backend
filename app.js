@@ -5,7 +5,7 @@ const app = express();
 
 // Middleware Global
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
 // Routes Bagian Kamu (Zidan)
 app.use('/api/auth', require('./routes/authRoutes'));

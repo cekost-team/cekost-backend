@@ -36,6 +36,7 @@ exports.getSummary = async (req, res) => {
     
     const payments = await Payment.find({ 
       invoiceId: { $in: invoices.map(i => i._id) },
+      status: { $nin: ['PENDING_OWNER', 'REJECTED', 'menunggu_verifikasi', 'ditolak'] },
       tanggalBayar: { $gte: start, $lt: end }
     }).lean();
     
@@ -87,10 +88,14 @@ exports.getSummary = async (req, res) => {
     const pendingCount = urgentInvoices.length;
     
     // Recent payments (last 5)
-    const recentPayments = payments
-      .sort((a, b) => new Date(b.tanggalBayar) - new Date(a.tanggalBayar))
-      .slice(0, 5)
-      .map(p => {
+    const recentPaymentRecords = await Payment.find({
+      invoiceId: { $in: invoices.map((invoice) => invoice._id) },
+      status: { $nin: ['PENDING_OWNER', 'REJECTED', 'menunggu_verifikasi', 'ditolak'] }
+    })
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .limit(5)
+      .lean();
+    const recentPayments = recentPaymentRecords.map(p => {
         const inv = invoices.find(i => i._id.toString() === p.invoiceId?.toString());
         const tenant = inv ? tenantMap.get(inv.roomId?.toString()) : null;
         const room = inv ? roomMap.get(inv.roomId?.toString()) : null;
@@ -105,6 +110,11 @@ exports.getSummary = async (req, res) => {
           status: 'lunas',
         };
       });
+
+    const pendingPaymentProofs = await Payment.countDocuments({
+      invoiceId: { $in: invoices.map((invoice) => invoice._id) },
+      status: { $in: ['PENDING_OWNER', 'menunggu_verifikasi'] }
+    });
     
     // Room mosaic
     const roomMosaic = rooms.map(room => {
@@ -127,6 +137,7 @@ exports.getSummary = async (req, res) => {
     const prevMonthEnd = new Date(start.getFullYear(), start.getMonth(), 1);
     const prevPayments = await Payment.find({
       invoiceId: { $in: invoices.map(i => i._id) },
+      status: { $nin: ['PENDING_OWNER', 'REJECTED', 'menunggu_verifikasi', 'ditolak'] },
       tanggalBayar: { $gte: prevMonth, $lt: prevMonthEnd }
     }).lean();
     const prevIncome = prevPayments.reduce((sum, p) => sum + (p.nominal || 0), 0);
@@ -150,6 +161,7 @@ exports.getSummary = async (req, res) => {
         overdueCount: pendingCount,
         urgentInvoices,
         recentPayments,
+        pendingPaymentProofs,
         roomMosaic,
       }
     });

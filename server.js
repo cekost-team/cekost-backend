@@ -1,11 +1,13 @@
 require('dotenv').config();
 const app = require('./app');
 const connectDB = require('./config/db');
+const { warmUp } = require('./services/paymentOcr');
 
 const PORT = process.env.PORT || 5000;
 
 connectDB().then(() => {
   app.listen(PORT, () => {
     console.log(`Server berjalan di port ${PORT}`);
+    warmUp();
   });
 });
