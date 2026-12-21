@@ -1,3 +1,4 @@
+const { jatuhTempoPertama, periodeDari } = require('../services/jatuhTempo');
 const mongoose = require('mongoose');
 const Tenant = require('../models/Tenant');
 const Room = require('../models/Room');
@@ -146,12 +147,8 @@ exports.createTenant = async (req, res) => {
 
       // Tagihan pertama langsung terbit untuk periode tanggal masuk,
       // jadi penghuni baru tidak menunggu job bulanan berikutnya.
-      const periode = `${tanggalMasuk.getFullYear()}-${String(tanggalMasuk.getMonth() + 1).padStart(2, '0')}`;
-      const jatuhTempo = new Date(
-        tanggalMasuk.getFullYear(),
-        tanggalMasuk.getMonth(),
-        tenant.tanggalJatuhTempo
-      );
+      const jatuhTempo = jatuhTempoPertama(tanggalMasuk, tenant.tanggalJatuhTempo);
+    const periode = periodeDari(jatuhTempo);
       await Invoice.create([{
         tenantId: tenant._id,
         roomId: room._id,

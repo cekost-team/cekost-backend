@@ -22,7 +22,7 @@ async function runMonthlyGeneration(now = new Date()) {
     if (!tenant.roomId) continue;
     const existing = await Invoice.findOne({ tenantId: tenant._id, periode });
     if (existing) continue;
-    const jatuhTempo = new Date(tahun, now.getMonth(), tenant.tanggalJatuhTempo || 10);
+    const jatuhTempo = new Date(Date.UTC(tahun, now.getMonth(), Math.min(28, tenant.tanggalJatuhTempo || 10), 12, 0, 0));
     try {
       await Invoice.create({
         tenantId: tenant._id,
