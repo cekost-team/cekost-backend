@@ -1,6 +1,8 @@
 const User = require('../models/User');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const { sendOtpEmail } = require('../services/mailer');
 
 const publicRole = (role) => role === 'pemilik' ? 'owner' : role === 'penghuni' ? 'tenant' : role;
 const publicUser = (user) => ({
@@ -19,6 +21,21 @@ const generateToken = (id, role) => {
     return jwt.sign({ id, role }, process.env.JWT_SECRET, {
         expiresIn: '7d', // Token berlaku 7 hari
     });
+};
+
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_RESEND_MS = 60 * 1000;
+const hashOtp = (email, code) =>
+    crypto.createHash('sha256').update(`${email}:${code}:${process.env.JWT_SECRET}`).digest('hex');
+
+const issueOtp = async (user) => {
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    user.otpHash = hashOtp(user.email, code);
+    user.otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
+    user.otpAttempts = 0;
+    user.otpLastSentAt = new Date();
+    await user.save();
+    await sendOtpEmail(user.email, code);
 };
 
 // @desc    Register user baru (Pemilik / Penghuni)
@@ -60,24 +77,30 @@ const register = async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
-        // Buat user baru
+        // Buat user baru (belum terverifikasi sampai OTP email benar)
         const user = await User.create({
             nama: displayName,
             namaKos: normalizedPropertyName,
             email: normalizedEmail,
+            emailVerified: false,
             password: hashedPassword,
             telepon: telepon || phone,
             role: normalizedRole
         });
 
         if (user) {
+            let mailWarning = null;
+            try {
+                await issueOtp(user);
+            } catch (mailError) {
+                mailWarning = mailError.message;
+            }
             res.status(201).json({
                 success: true,
-                message: 'Registrasi berhasil',
-                data: {
-                    token: generateToken(user._id, user.role),
-                    user: publicUser(user)
-                }
+                message: mailWarning
+                    ? 'Akun dibuat, tetapi kode OTP belum terkirim. Hubungi admin atau coba kirim ulang.'
+                    : 'Kode OTP telah dikirim ke email kamu.',
+                data: { needsOtp: true, email: user.email, mailWarning }
             });
         } else {
             res.status(400).json({ success: false, message: 'Data user tidak valid' });
@@ -110,6 +133,14 @@ const login = async (req, res) => {
         const isMatch = await bcrypt.compare(password, user.password);
         if (!isMatch) {
             return res.status(401).json({ success: false, message: 'Email atau password salah' });
+        }
+
+        if (user.role === 'pemilik' && user.emailVerified === false) {
+            return res.status(403).json({
+                success: false,
+                message: 'Email belum terverifikasi. Masukkan kode OTP yang dikirim ke email kamu.',
+                data: { needsOtp: true, email: user.email }
+            });
         }
 
         // Pastikan akun masuk melalui tab peran yang sesuai
@@ -225,4 +256,59 @@ const updateMe = async (req, res) => {
     }
 };
 
-module.exports = { register, login, getMe, updateMe };
+const verifyOtp = async (req, res) => {
+    try {
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const code = String(req.body.code || '').trim();
+        if (!email || !/^\d{6}$/.test(code)) {
+            return res.status(400).json({ success: false, message: 'Masukkan kode OTP 6 digit.' });
+        }
+        const user = await User.findOne({ email });
+        if (!user) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan.' });
+        if (user.emailVerified) {
+            return res.json({ success: true, message: 'Email sudah terverifikasi.', data: { token: generateToken(user._id, user.role), user: publicUser(user) } });
+        }
+        if (!user.otpHash || !user.otpExpiresAt || user.otpExpiresAt < new Date()) {
+            return res.status(400).json({ success: false, message: 'Kode OTP kedaluwarsa. Minta kode baru.' });
+        }
+        if (user.otpAttempts >= 5) {
+            return res.status(429).json({ success: false, message: 'Terlalu banyak percobaan. Minta kode OTP baru.' });
+        }
+        if (hashOtp(email, code) !== user.otpHash) {
+            user.otpAttempts += 1;
+            await user.save();
+            return res.status(400).json({ success: false, message: 'Kode OTP salah.' });
+        }
+        user.emailVerified = true;
+        user.otpHash = null;
+        user.otpExpiresAt = null;
+        user.otpAttempts = 0;
+        await user.save();
+        return res.json({
+            success: true,
+            message: 'Email berhasil diverifikasi.',
+            data: { token: generateToken(user._id, user.role), user: publicUser(user) }
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+const resendOtp = async (req, res) => {
+    try {
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const user = await User.findOne({ email });
+        if (!user) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan.' });
+        if (user.emailVerified) return res.json({ success: true, message: 'Email sudah terverifikasi.' });
+        if (user.otpLastSentAt && Date.now() - user.otpLastSentAt.getTime() < OTP_RESEND_MS) {
+            return res.status(429).json({ success: false, message: 'Tunggu 60 detik sebelum meminta kode baru.' });
+        }
+        await issueOtp(user);
+        return res.json({ success: true, message: 'Kode OTP baru telah dikirim ke email kamu.' });
+    } catch (error) {
+        return res.status(error.code === 'SMTP_NOT_CONFIGURED' ? 503 : 500)
+            .json({ success: false, message: error.message });
+    }
+};
+
+module.exports = { register, login, getMe, updateMe, verifyOtp, resendOtp };
