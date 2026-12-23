@@ -51,7 +51,7 @@ const toFrontendRoom = async (room) => {
     tipe: room.tipe,
     lantai: Number(room.lantai) || 1,
     ukuran: room.ukuran || '',
-    harga: room.harga,
+    harga: calculateMonthlyRent(Number(room.hargaDasar ?? room.harga) || 0, room.utilitas || 'token', normalizeFacilities(room.fasilitas)),
     hargaDasar: Number(room.hargaDasar ?? room.harga) || 0,
     deposit: room.deposit || 0,
     utilitas: room.utilitas || 'token',
