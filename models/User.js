@@ -24,7 +24,12 @@ const userSchema = new mongoose.Schema({
         enum: ['pemilik', 'penghuni'], 
         required: true 
     },
-    isActive: { type: Boolean, default: true }
+    isActive: { type: Boolean, default: true },
+    emailVerified: { type: Boolean, default: true },
+    otpHash: { type: String, default: null },
+    otpExpiresAt: { type: Date, default: null },
+    otpAttempts: { type: Number, default: 0 },
+    otpLastSentAt: { type: Date, default: null }
 }, { timestamps: true });
 
 module.exports = mongoose.model('User', userSchema);
