@@ -12,11 +12,13 @@ const toFrontendTenant = async (tenant) => {
   const latest = (await Invoice.findOne({ tenantId: tenant._id, $expr: { $lt: ['$jumlahTerbayar', '$nominal'] } }).sort({ periode: 1 }))
     || (await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: -1 }));
   const statusMap = { 'belum bayar': 'belum_bayar', lunas: 'lunas', sebagian: 'sebagian', telat: 'telat' };
+  const akun = tenant.userId ? await User.findById(tenant.userId).select('email').lean() : null;
   return {
     id: tenant._id,
     userId: tenant.userId,
     nama: tenant.namaLengkap,
     noHp: tenant.telepon,
+    email: akun?.email || '',
     kamarId: room?._id,
     kamarNomor: room?.nomorKamar,
     lantai: room?.lantai || 1,
