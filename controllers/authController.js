@@ -28,12 +28,13 @@ const OTP_RESEND_MS = 60 * 1000;
 const hashOtp = (email, code) =>
     crypto.createHash('sha256').update(`${email}:${code}:${process.env.JWT_SECRET}`).digest('hex');
 
-const issueOtp = async (user) => {
+const issueOtp = async (user, purpose = 'verify') => {
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     user.otpHash = hashOtp(user.email, code);
     user.otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
     user.otpAttempts = 0;
     user.otpLastSentAt = new Date();
+    user.otpPurpose = purpose;
     await user.save();
     await sendOtpEmail(user.email, code);
 };
@@ -311,4 +312,61 @@ const resendOtp = async (req, res) => {
     }
 };
 
-module.exports = { register, login, getMe, updateMe, verifyOtp, resendOtp };
+const forgotPassword = async (req, res) => {
+    try {
+        const email = String(req.body.email || '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: 'Format email tidak valid.' });
+        }
+        const user = await User.findOne({ email });
+        // Jawaban sama ada/tidak ada akun, agar email terdaftar tidak bocor
+        if (user && user.isActive !== false) {
+            if (user.otpLastSentAt && Date.now() - user.otpLastSentAt.getTime() < OTP_RESEND_MS) {
+                return res.status(429).json({ success: false, message: 'Tunggu 60 detik sebelum meminta kode baru.' });
+            }
+            await issueOtp(user, 'reset');
+        }
+        return res.json({ success: true, message: 'Jika email terdaftar, kode OTP reset kata sandi telah dikirim.' });
+    } catch (error) {
+        return res.status(error.code === 'SMTP_NOT_CONFIGURED' ? 503 : 500)
+            .json({ success: false, message: error.message });
+    }
+};
+
+const resetPassword = async (req, res) => {
+    try {
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const code = String(req.body.code || '').trim();
+        const newPassword = String(req.body.newPassword || '');
+        if (!email || !/^\d{6}$/.test(code)) {
+            return res.status(400).json({ success: false, message: 'Masukkan kode OTP 6 digit.' });
+        }
+        if (newPassword.length < 8) {
+            return res.status(400).json({ success: false, message: 'Kata sandi baru minimal 8 karakter.' });
+        }
+        const user = await User.findOne({ email });
+        if (!user || user.otpPurpose !== 'reset' || !user.otpHash || !user.otpExpiresAt || user.otpExpiresAt < new Date()) {
+            return res.status(400).json({ success: false, message: 'Kode OTP tidak valid atau kedaluwarsa. Minta kode baru.' });
+        }
+        if (user.otpAttempts >= 5) {
+            return res.status(429).json({ success: false, message: 'Terlalu banyak percobaan. Minta kode OTP baru.' });
+        }
+        if (hashOtp(email, code) !== user.otpHash) {
+            user.otpAttempts += 1;
+            await user.save();
+            return res.status(400).json({ success: false, message: 'Kode OTP salah.' });
+        }
+        const salt = await bcrypt.genSalt(10);
+        user.password = await bcrypt.hash(newPassword, salt);
+        user.emailVerified = true;
+        user.otpHash = null;
+        user.otpExpiresAt = null;
+        user.otpAttempts = 0;
+        await user.save();
+        return res.json({ success: true, message: 'Kata sandi berhasil diganti. Silakan masuk dengan kata sandi baru.' });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+module.exports = { register, login, getMe, updateMe, verifyOtp, resendOtp, forgotPassword, resetPassword };

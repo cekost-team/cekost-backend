@@ -29,7 +29,8 @@ const userSchema = new mongoose.Schema({
     otpHash: { type: String, default: null },
     otpExpiresAt: { type: Date, default: null },
     otpAttempts: { type: Number, default: 0 },
-    otpLastSentAt: { type: Date, default: null }
+    otpLastSentAt: { type: Date, default: null },
+    otpPurpose: { type: String, enum: ['verify', 'reset'], default: 'verify' }
 }, { timestamps: true });
 
 module.exports = mongoose.model('User', userSchema);
