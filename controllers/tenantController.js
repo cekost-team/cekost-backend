@@ -1,15 +1,16 @@
-const { jatuhTempoPertama, periodeDari } = require('../services/jatuhTempo');
 const mongoose = require('mongoose');
 const Tenant = require('../models/Tenant');
 const Room = require('../models/Room');
 const Invoice = require('../models/Invoice');
 const User = require('../models/User');
 const bcrypt = require('bcryptjs');
+const { jatuhTempoPertama, periodeDari } = require('../services/jatuhTempo');
 
 const toFrontendTenant = async (tenant) => {
   await tenant.populate('roomId');
   const room = tenant.roomId;
-  const latest = await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: -1 });
+  const latest = (await Invoice.findOne({ tenantId: tenant._id, $expr: { $lt: ['$jumlahTerbayar', '$nominal'] } }).sort({ periode: 1 }))
+    || (await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: -1 }));
   const statusMap = { 'belum bayar': 'belum_bayar', lunas: 'lunas', sebagian: 'sebagian', telat: 'telat' };
   return {
     id: tenant._id,
@@ -97,6 +98,11 @@ exports.createTenant = async (req, res) => {
         error.statusCode = 400;
         throw error;
       }
+      if (tanggalMasuk.getTime() > Date.now() + 86400000) {
+        const error = new Error('Tanggal masuk tidak boleh di masa depan');
+        error.statusCode = 400;
+        throw error;
+      }
 
       let userId;
       if (req.body.buatAkun) {
@@ -148,15 +154,18 @@ exports.createTenant = async (req, res) => {
       // Tagihan pertama langsung terbit untuk periode tanggal masuk,
       // jadi penghuni baru tidak menunggu job bulanan berikutnya.
       const jatuhTempo = jatuhTempoPertama(tanggalMasuk, tenant.tanggalJatuhTempo);
-    const periode = periodeDari(jatuhTempo);
+      const periode = periodeDari(jatuhTempo);
+      // Penghuni membayar dulu sebelum dibuatkan data, jadi tagihan
+      // pertama langsung lunas; tagihan berikutnya terbit bulanan.
+      const nominalPertama = tenant.hargaSewa || room.harga;
       await Invoice.create([{
         tenantId: tenant._id,
         roomId: room._id,
         periode,
-        nominal: tenant.hargaSewa || room.harga,
+        nominal: nominalPertama,
         jatuhTempo,
-        jumlahTerbayar: 0,
-        status: jatuhTempo < new Date() ? 'telat' : 'belum bayar'
+        jumlahTerbayar: nominalPertama,
+        status: 'lunas'
       }], { session });
     });
     res.status(201).json({ success: true, message: 'Penghuni baru berhasil ditambahkan', data: await toFrontendTenant(tenant) });
@@ -195,6 +204,11 @@ exports.updateTenant = async (req, res) => {
       if (targetRoom.status === 'perbaikan') return res.status(400).json({ success: false, message: 'Kamar tujuan sedang dalam perbaikan' });
       const oldRoom = tenant.roomId;
       tenant.roomId = targetRoom._id;
+      // Tagihan belum lunas ikut pindah ke kamar baru, tidak tertinggal di kamar lama.
+      await Invoice.updateMany(
+        { tenantId: tenant._id, status: { $ne: 'lunas' } },
+        { $set: { roomId: targetRoom._id } }
+      );
       if (tenant.status === 'aktif') {
         targetRoom.status = 'terisi';
         await targetRoom.save();
@@ -231,6 +245,17 @@ exports.updateTenant = async (req, res) => {
       tenant.userId = user._id;
     }
 
+    // Pemilik mengganti kata sandi penghuni yang lupa.
+    if (req.body.passwordBaru !== undefined) {
+      const passwordBaru = String(req.body.passwordBaru || '');
+      if (!tenant.userId) return res.status(400).json({ success: false, message: 'Penghuni ini belum punya akun' });
+      if (passwordBaru.length < 8) return res.status(400).json({ success: false, message: 'Kata sandi baru minimal 8 karakter' });
+      const akun = await User.findById(tenant.userId);
+      if (!akun) return res.status(404).json({ success: false, message: 'Akun penghuni tidak ditemukan' });
+      akun.password = passwordBaru;
+      await akun.save();
+    }
+
     // Perubahan status aktif/pindah ikut mengatur status kamar.
     if (req.body.status !== undefined && ['aktif', 'pindah'].includes(req.body.status) && req.body.status !== tenant.status) {
       tenant.status = req.body.status;
@@ -261,8 +286,12 @@ exports.checkoutTenant = async (req, res) => {
   try {
     const tenant = await Tenant.findById(req.params.id).populate('roomId');
     if (!tenant || String(tenant.roomId?.ownerId) !== String(req.user._id)) return res.status(404).json({ success: false, message: 'Penghuni tidak ditemukan' });
+    const tanggalKeluar = req.body.tanggalKeluar ? new Date(req.body.tanggalKeluar) : new Date();
+    if (Number.isNaN(tanggalKeluar.getTime()) || (tenant.tanggalMasuk && tanggalKeluar < tenant.tanggalMasuk)) {
+      return res.status(400).json({ success: false, message: 'Tanggal keluar tidak valid' });
+    }
     tenant.status = 'pindah';
-    tenant.tanggalKeluar = req.body.tanggalKeluar ? new Date(req.body.tanggalKeluar) : new Date();
+    tenant.tanggalKeluar = tanggalKeluar;
     await tenant.save();
     if (tenant.roomId) {
       tenant.roomId.status = 'tersedia';
