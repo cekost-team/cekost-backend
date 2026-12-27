@@ -26,8 +26,9 @@ exports.getSummary = async (req, res) => {
     const roomIds = rooms.map((room) => room._id);
     const roomMap = new Map(rooms.map((room) => [room._id.toString(), room]));
     
-    const tenants = await Tenant.find({ roomId: { $in: roomIds }, status: 'aktif' }).lean();
-    const tenantMap = new Map(tenants.map((tenant) => [tenant.roomId?.toString(), tenant]));
+    const tenants = await Tenant.find({ roomId: { $in: roomIds } }).lean();
+    const tenantById = new Map(tenants.map((tenant) => [tenant._id.toString(), tenant]));
+    const tenantMap = new Map(tenants.filter((t) => t.status === 'aktif').map((tenant) => [tenant.roomId?.toString(), tenant]));
     
     const invoices = await Invoice.find({ roomId: { $in: roomIds } }).lean();
     const currentMonthInvoices = invoices.filter(inv => 
@@ -58,16 +59,16 @@ exports.getSummary = async (req, res) => {
       return 'belum_bayar';
     };
 
-    const urgentInvoices = currentMonthInvoices
+    const urgentInvoices = invoices
       .map((inv) => {
-        const tenant = tenantMap.get(inv.roomId?.toString());
+        const tenant = tenantById.get(inv.tenantId?.toString()) || tenantMap.get(inv.roomId?.toString());
         const room = roomMap.get(inv.roomId?.toString());
         const status = getInvoiceStatus(inv);
         if (status === 'lunas') return null;
         return {
           id: inv._id,
-          tenantName: tenant?.namaLengkap || 'Unknown',
-          tenantNama: tenant?.namaLengkap || 'Unknown',
+          tenantName: tenant?.namaLengkap || '-',
+          tenantNama: tenant?.namaLengkap || '-',
           tenantPhone: tenant?.telepon || '',
           noHp: tenant?.telepon || '',
           roomNumber: room?.nomorKamar || '?',
@@ -84,7 +85,7 @@ exports.getSummary = async (req, res) => {
       .filter(Boolean)
       .sort((a, b) => b.daysLate - a.daysLate);
     
-    const totalOverdue = urgentInvoices.reduce((sum, inv) => sum + inv.amount, 0);
+    const totalOverdue = urgentInvoices.filter((inv) => inv.status === 'telat').reduce((sum, inv) => sum + inv.amount, 0);
     const pendingCount = urgentInvoices.length;
     
     // Recent payments (last 5)
@@ -97,11 +98,11 @@ exports.getSummary = async (req, res) => {
       .lean();
     const recentPayments = recentPaymentRecords.map(p => {
         const inv = invoices.find(i => i._id.toString() === p.invoiceId?.toString());
-        const tenant = inv ? tenantMap.get(inv.roomId?.toString()) : null;
+        const tenant = inv ? (tenantById.get(inv.tenantId?.toString()) || tenantMap.get(inv.roomId?.toString())) : null;
         const room = inv ? roomMap.get(inv.roomId?.toString()) : null;
         return {
           id: p._id,
-          tenantName: tenant?.namaLengkap || 'Unknown',
+          tenantName: tenant?.namaLengkap || '-',
           roomNumber: room?.nomorKamar || '?',
           roomFloor: room?.lantai || 1,
           amount: p.nominal,
@@ -123,7 +124,7 @@ exports.getSummary = async (req, res) => {
       const invoiceStatus = inv ? getInvoiceStatus(inv) : null;
       return {
         number: room.nomorKamar,
-        tenant: tenant?.namaLengkap || (room.status === 'tersedia' ? 'Siap Huni' : 'Unknown'),
+        tenant: tenant?.namaLengkap || (room.status === 'tersedia' ? 'Siap Huni' : '-'),
         floor: room.lantai,
         type: room.tipe,
         price: room.harga,
@@ -150,6 +151,7 @@ exports.getSummary = async (req, res) => {
       data: {
         occupancy: {
           occupied: occupiedRooms,
+          available: availableRooms,
           total: rooms.length,
           percentage: occupancyPct,
           emptyRooms,

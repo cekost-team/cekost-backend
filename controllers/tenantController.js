@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Tenant = require('../models/Tenant');
 const Room = require('../models/Room');
 const Invoice = require('../models/Invoice');
+const Payment = require('../models/Payment');
 const User = require('../models/User');
 const bcrypt = require('bcryptjs');
 const { jatuhTempoPertama, periodeDari } = require('../services/jatuhTempo');
@@ -156,11 +157,11 @@ exports.createTenant = async (req, res) => {
       // Tagihan pertama langsung terbit untuk periode tanggal masuk,
       // jadi penghuni baru tidak menunggu job bulanan berikutnya.
       const jatuhTempo = jatuhTempoPertama(tanggalMasuk, tenant.tanggalJatuhTempo);
-      const periode = periodeDari(jatuhTempo);
+      const periode = periodeDari(tanggalMasuk);
       // Penghuni membayar dulu sebelum dibuatkan data, jadi tagihan
       // pertama langsung lunas; tagihan berikutnya terbit bulanan.
       const nominalPertama = tenant.hargaSewa || room.harga;
-      await Invoice.create([{
+      const [invoicePertama] = await Invoice.create([{
         tenantId: tenant._id,
         roomId: room._id,
         periode,
@@ -168,6 +169,16 @@ exports.createTenant = async (req, res) => {
         jatuhTempo,
         jumlahTerbayar: nominalPertama,
         status: 'lunas'
+      }], { session });
+      await Payment.create([{
+        invoiceId: invoicePertama._id,
+        tenantId: tenant._id,
+        dicatatOleh: req.user._id,
+        nominal: nominalPertama,
+        metode: 'Tunai',
+        tanggalBayar: tanggalMasuk,
+        status: 'terverifikasi',
+        catatan: 'Pembayaran pertama saat penghuni masuk'
       }], { session });
     });
     res.status(201).json({ success: true, message: 'Penghuni baru berhasil ditambahkan', data: await toFrontendTenant(tenant) });
