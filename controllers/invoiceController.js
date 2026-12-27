@@ -1,5 +1,7 @@
 const Invoice = require('../models/Invoice');
 const Payment = require('../models/Payment');
+const Room = require('../models/Room');
+const Tenant = require('../models/Tenant');
 
 const statusFrontend = (status) => status === 'belum bayar' ? 'belum_bayar' : status === 'VERIFYING' ? 'belum_bayar' : status;
 
@@ -83,6 +85,35 @@ exports.getMyInvoices = async (req, res) => {
     if (!tenant) return res.status(404).json({ success: false, message: 'Data penghuni tidak ditemukan' });
     const invoices = await Invoice.find({ tenantId: tenant._id }).sort({ periode: -1 });
     res.json({ success: true, message: 'Daftar tagihan penghuni berhasil dimuat', data: await Promise.all(invoices.map(toFrontendInvoice)) });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.generateInvoices = async (req, res) => {
+  try {
+    const now = new Date();
+    const periode = req.body?.periode || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const rooms = await Room.find({ ownerId: req.user._id });
+    const tenants = await Tenant.find({ roomId: { $in: rooms.map((r) => r._id) }, status: 'aktif' }).populate('roomId');
+    let created = 0;
+    for (const tenant of tenants) {
+      const exists = await Invoice.findOne({ tenantId: tenant._id, periode });
+      if (exists) continue;
+      const [year, month] = periode.split('-').map(Number);
+      const jatuhTempo = new Date(Date.UTC(year, month - 1, Math.min(28, tenant.tanggalJatuhTempo || 5), 12));
+      await Invoice.create({
+        tenantId: tenant._id,
+        roomId: tenant.roomId._id,
+        periode,
+        nominal: tenant.hargaSewa || tenant.roomId.harga,
+        jatuhTempo,
+        jumlahTerbayar: 0,
+        status: jatuhTempo < now ? 'telat' : 'belum bayar'
+      });
+      created += 1;
+    }
+    res.json({ success: true, message: created ? `${created} tagihan periode ${periode} berhasil dibuat` : `Tagihan periode ${periode} sudah lengkap`, data: { created, periode } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
