@@ -9,5 +9,6 @@ router.get('/monthly-income', authorize('pemilik'), reportController.monthlyInco
 router.get('/occupancy', authorize('pemilik'), reportController.occupancy);
 router.get('/expenses', authorize('pemilik'), reportController.expenses);
 router.post('/expenses', authorize('pemilik'), reportController.createExpense);
+router.delete('/expenses/:id', authorize('pemilik'), reportController.deleteExpense);
 
 module.exports = router;

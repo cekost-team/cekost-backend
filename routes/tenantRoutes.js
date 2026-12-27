@@ -10,5 +10,6 @@ router.get('/:id', authorize('pemilik'), tenantController.getTenant);
 router.post('/', authorize('pemilik'), tenantController.createTenant);
 router.put('/:id', authorize('pemilik'), tenantController.updateTenant);
 router.post('/:id/checkout', authorize('pemilik'), tenantController.checkoutTenant);
+router.delete('/:id', authorize('pemilik'), tenantController.deleteTenant);
 
 module.exports = router;

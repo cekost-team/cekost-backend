@@ -214,6 +214,17 @@ exports.createExpense = async (req, res) => {
   }
 };
 
+exports.deleteExpense = async (req, res) => {
+  try {
+    const expense = await Expense.findOne({ _id: req.params.id, ownerId: req.user._id });
+    if (!expense) return res.status(404).json({ success: false, message: 'Pengeluaran tidak ditemukan' });
+    await Expense.deleteOne({ _id: expense._id });
+    res.json({ success: true, message: 'Pengeluaran berhasil dihapus' });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 exports.tenantDashboard = async (req, res, next) => {
   try {
   const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' })
@@ -233,7 +244,7 @@ exports.tenantDashboard = async (req, res, next) => {
   const room = tenant.roomId;
   const owner = room?.ownerId;
   res.json({ success: true, data: {
-    room: { number: room?.nomorKamar, type: room?.tipe, pricePerMonth: room?.harga, billingCycle: `Tiap tanggal ${tenant.tanggalJatuhTempo}`, entryDate: tenant.tanggalMasuk?.toISOString().slice(0, 10), status: tenant.status, facilities: room?.fasilitas || [] },
+    room: { number: room?.nomorKamar, type: room?.tipe, floor: room?.lantai || 1, pricePerMonth: room?.harga, billingCycle: `Tiap tanggal ${tenant.tanggalJatuhTempo}`, entryDate: tenant.tanggalMasuk?.toISOString().slice(0, 10), status: tenant.status, utilitas: room?.utilitas || 'token', facilities: (Array.isArray(room?.fasilitas) ? room.fasilitas : []).map((facility) => typeof facility === 'string' ? { name: facility, extraPrice: 0, isCustom: false } : { name: facility?.name || '', extraPrice: Number(facility?.extraPrice) || 0, isCustom: Boolean(facility?.isCustom) }).filter((facility) => facility.name) },
     activeInvoice: invoice ? {
       id: invoice._id,
       period: invoice.periode,

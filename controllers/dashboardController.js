@@ -107,7 +107,7 @@ exports.getSummary = async (req, res) => {
           roomFloor: room?.lantai || 1,
           amount: p.nominal,
           method: p.metode || 'Transfer',
-          date: p.tanggalBayar?.toISOString?.() || p.tanggalBayar,
+          date: p.createdAt?.toISOString?.() || p.tanggalBayar?.toISOString?.() || p.tanggalBayar,
           status: 'lunas',
         };
       });

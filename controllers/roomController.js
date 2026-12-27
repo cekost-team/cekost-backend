@@ -159,7 +159,10 @@ exports.deleteRoom = async (req, res) => {
     if (activeTenant) return res.status(400).json({ success: false, message: 'Kamar masih dihuni penghuni aktif dan tidak dapat dihapus' });
     const Invoice = require('../models/Invoice');
     if (await Invoice.exists({ roomId: room._id })) {
-      return res.status(400).json({ success: false, message: 'Kamar punya riwayat tagihan dan tidak dapat dihapus. Tandai sebagai perbaikan bila tidak dipakai.' });
+      return res.status(400).json({ success: false, message: 'Kamar punya riwayat tagihan dan tidak dapat dihapus. Untuk data tes/salah input, hapus dulu data penghuninya di Riwayat Pindah (tagihannya ikut terhapus), baru hapus kamarnya.' });
+    }
+    if (await Tenant.exists({ roomId: room._id })) {
+      return res.status(400).json({ success: false, message: 'Kamar masih punya data penghuni. Hapus dulu data penghuninya di Riwayat Pindah, baru hapus kamarnya.' });
     }
     await Room.deleteOne({ _id: room._id });
     res.json({ success: true, message: `Kamar ${room.nomorKamar} berhasil dihapus`, data: { id: room._id } });

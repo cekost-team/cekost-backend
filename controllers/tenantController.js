@@ -24,6 +24,18 @@ const toFrontendTenant = async (tenant) => {
     kamarNomor: room?.nomorKamar,
     lantai: room?.lantai || 1,
     kamarTipe: room?.tipe,
+    // Portal penghuni menampilkan komponen layanan dari pengaturan kamar
+    // ini (mis. Wi-Fi hanya bila fasilitasnya dicentang).
+    utilitas: room?.utilitas || 'token',
+    fasilitas: (Array.isArray(room?.fasilitas) ? room.fasilitas : []).map((facility) =>
+      typeof facility === 'string'
+        ? { name: facility, extraPrice: 0, isCustom: false }
+        : {
+            name: facility?.name || '',
+            extraPrice: Number(facility?.extraPrice) || 0,
+            isCustom: Boolean(facility?.isCustom)
+          }
+    ).filter((facility) => facility.name),
     tanggalMasuk: tenant.tanggalMasuk?.toISOString().slice(0, 10),
     tanggalKeluar: tenant.tanggalKeluar?.toISOString().slice(0, 10) || null,
     jatuhTempo: tenant.tanggalJatuhTempo,
@@ -158,28 +170,39 @@ exports.createTenant = async (req, res) => {
       // jadi penghuni baru tidak menunggu job bulanan berikutnya.
       const jatuhTempo = jatuhTempoPertama(tanggalMasuk, tenant.tanggalJatuhTempo);
       const periode = periodeDari(tanggalMasuk);
-      // Penghuni membayar dulu sebelum dibuatkan data, jadi tagihan
-      // pertama langsung lunas; tagihan berikutnya terbit bulanan.
       const nominalPertama = tenant.hargaSewa || room.harga;
+      // Pembayaran pertama TIDAK dianggap sudah diterima secara otomatis.
+      // Tagihan hanya lunas (dan pemasukan hanya tercatat) bila pemilik
+      // secara eksplisit menandai pembayaran pertama sudah diterima;
+      // tanpa itu tagihan terbit belum bayar, bukan pembayaran hantu.
+      const pembayaranPertamaDiterima = req.body.pembayaranPertamaSudahDiterima === true;
+      const metodePembayaranPertama = ['Tunai', 'Transfer bank', 'QRIS', 'Dompet digital']
+        .includes(req.body.metodePembayaranPertama)
+        ? req.body.metodePembayaranPertama
+        : 'Tunai';
       const [invoicePertama] = await Invoice.create([{
         tenantId: tenant._id,
         roomId: room._id,
         periode,
         nominal: nominalPertama,
         jatuhTempo,
-        jumlahTerbayar: nominalPertama,
-        status: 'lunas'
+        jumlahTerbayar: pembayaranPertamaDiterima ? nominalPertama : 0,
+        status: pembayaranPertamaDiterima
+          ? 'lunas'
+          : jatuhTempo < new Date() ? 'telat' : 'belum bayar'
       }], { session });
-      await Payment.create([{
-        invoiceId: invoicePertama._id,
-        tenantId: tenant._id,
-        dicatatOleh: req.user._id,
-        nominal: nominalPertama,
-        metode: 'Tunai',
-        tanggalBayar: tanggalMasuk,
-        status: 'terverifikasi',
-        catatan: 'Pembayaran pertama saat penghuni masuk'
-      }], { session });
+      if (pembayaranPertamaDiterima) {
+        await Payment.create([{
+          invoiceId: invoicePertama._id,
+          tenantId: tenant._id,
+          dicatatOleh: req.user._id,
+          nominal: nominalPertama,
+          metode: metodePembayaranPertama,
+          tanggalBayar: tanggalMasuk,
+          status: 'terverifikasi',
+          catatan: 'Pembayaran pertama saat penghuni masuk'
+        }], { session });
+      }
     });
     res.status(201).json({ success: true, message: 'Penghuni baru berhasil ditambahkan', data: await toFrontendTenant(tenant) });
   } catch (error) {
@@ -269,15 +292,22 @@ exports.updateTenant = async (req, res) => {
       await akun.save();
     }
 
-    // Perubahan status aktif/pindah ikut mengatur status kamar.
-    if (req.body.status !== undefined && ['aktif', 'pindah'].includes(req.body.status) && req.body.status !== tenant.status) {
-      tenant.status = req.body.status;
+    // Perubahan status ikut mengatur status kamar. Form lama mengirim
+    // 'keluar' untuk check-out; nilai itu harus berarti 'pindah', bukan
+    // diam-diam diabaikan sampai status balik lagi ke 'aktif'.
+    if (req.body.status !== undefined) {
+      const statusBaru = req.body.status === 'keluar' ? 'pindah' : req.body.status;
+      if (!['aktif', 'pindah'].includes(statusBaru)) {
+        return res.status(400).json({ success: false, message: 'Status penghuni tidak valid' });
+      }
+      const statusBerubah = statusBaru !== tenant.status;
+      tenant.status = statusBaru;
       const room = await Room.findById(tenant.roomId);
       if (room) {
         if (tenant.status === 'pindah') {
-          tenant.tanggalKeluar = new Date();
+          if (statusBerubah || !tenant.tanggalKeluar) tenant.tanggalKeluar = new Date();
           const stillOccupied = await Tenant.exists({ roomId: room._id, status: 'aktif', _id: { $ne: tenant._id } });
-          if (!stillOccupied) room.status = 'tersedia';
+          if (!stillOccupied && room.status === 'terisi') room.status = 'tersedia';
         } else {
           tenant.tanggalKeluar = undefined;
           room.status = 'terisi';
@@ -300,19 +330,65 @@ exports.checkoutTenant = async (req, res) => {
     const tenant = await Tenant.findById(req.params.id).populate('roomId');
     if (!tenant || String(tenant.roomId?.ownerId) !== String(req.user._id)) return res.status(404).json({ success: false, message: 'Penghuni tidak ditemukan' });
     const tanggalKeluar = req.body.tanggalKeluar ? new Date(req.body.tanggalKeluar) : new Date();
-    if (Number.isNaN(tanggalKeluar.getTime()) || (tenant.tanggalMasuk && tanggalKeluar < tenant.tanggalMasuk)) {
+    // Bandingkan per hari (UTC) supaya check-out di hari yang sama dengan
+    // tanggal masuk tidak ditolak gara-gara jam/zona waktu.
+    const hariKeluar = Number.isNaN(tanggalKeluar.getTime()) ? '' : tanggalKeluar.toISOString().slice(0, 10);
+    const hariMasuk = tenant.tanggalMasuk ? new Date(tenant.tanggalMasuk).toISOString().slice(0, 10) : '';
+    if (!hariKeluar || (hariMasuk && hariKeluar < hariMasuk)) {
       return res.status(400).json({ success: false, message: 'Tanggal keluar tidak valid' });
     }
     tenant.status = 'pindah';
     tenant.tanggalKeluar = tanggalKeluar;
     await tenant.save();
     if (tenant.roomId) {
-      tenant.roomId.status = 'tersedia';
-      await tenant.roomId.save();
+      const stillOccupied = await Tenant.exists({ roomId: tenant.roomId._id, status: 'aktif', _id: { $ne: tenant._id } });
+      if (!stillOccupied && tenant.roomId.status === 'terisi') {
+        tenant.roomId.status = 'tersedia';
+        await tenant.roomId.save();
+      }
     }
     res.json({ success: true, message: `Penghuni ${tenant.namaLengkap} berhasil check-out`, data: await toFrontendTenant(tenant) });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// Hapus permanen data penghuni yang sudah check-out (untuk data tes/salah
+// input). Tagihan dan pembayaran penghuni itu ikut dihapus supaya tidak
+// ada tagihan hantu yang menggelembungkan laporan; kamar baru bisa
+// dihapus setelahnya. Penghuni aktif harus check-out dulu.
+exports.deleteTenant = async (req, res) => {
+  const session = await mongoose.startSession();
+  try {
+    let namaPenghuni = '';
+    await session.withTransaction(async () => {
+      const tenant = await Tenant.findById(req.params.id).populate('roomId').session(session);
+      if (!tenant || String(tenant.roomId?.ownerId) !== String(req.user._id)) {
+        const error = new Error('Penghuni tidak ditemukan');
+        error.statusCode = 404;
+        throw error;
+      }
+      if (tenant.status === 'aktif') {
+        const error = new Error('Penghuni masih aktif. Check-out dulu sebelum menghapus datanya.');
+        error.statusCode = 400;
+        throw error;
+      }
+      namaPenghuni = tenant.namaLengkap;
+      const invoices = await Invoice.find({ tenantId: tenant._id }).select('_id').session(session);
+      await Payment.deleteMany({
+        $or: [{ tenantId: tenant._id }, { invoiceId: { $in: invoices.map((invoice) => invoice._id) } }]
+      }).session(session);
+      await Invoice.deleteMany({ tenantId: tenant._id }).session(session);
+      if (tenant.userId) {
+        await User.deleteOne({ _id: tenant.userId, role: 'penghuni' }).session(session);
+      }
+      await Tenant.deleteOne({ _id: tenant._id }).session(session);
+    });
+    res.json({ success: true, message: `Data penghuni ${namaPenghuni} beserta tagihan dan pembayarannya berhasil dihapus` });
+  } catch (error) {
+    res.status(error.statusCode || 400).json({ success: false, message: error.message });
+  } finally {
+    await session.endSession();
   }
 };
 
