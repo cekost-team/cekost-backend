@@ -90,7 +90,10 @@ exports.getSummary = async (req, res) => {
       .filter(Boolean)
       .sort((a, b) => b.daysLate - a.daysLate);
     
-    const totalOverdue = urgentInvoices.filter((inv) => inv.status === 'telat').reduce((sum, inv) => sum + inv.amount, 0);
+    // Perlu Ditagih = semua tagihan belum lunas, termasuk yang belum
+    // jatuh tempo (mis. tagihan pertama penghuni baru jatuh tempo bulan
+    // depan), bukan hanya yang sudah telat.
+    const totalOverdue = urgentInvoices.reduce((sum, inv) => sum + inv.amount, 0);
     const pendingCount = urgentInvoices.length;
     
     // Recent payments (last 5)
@@ -134,7 +137,7 @@ exports.getSummary = async (req, res) => {
         type: room.tipe,
         price: room.harga,
         status: room.status === 'terisi' && invoiceStatus ? invoiceStatus : room.status,
-        note: inv && invoiceStatus !== 'lunas' ? `Sisa ${inv.nominal - (inv.jumlahTerbayar || 0)}` : '',
+        note: inv && invoiceStatus !== 'lunas' && invoiceStatus !== 'dibatalkan' ? `Sisa Rp${(inv.nominal - (inv.jumlahTerbayar || 0)).toLocaleString('id-ID')}` : '',
       };
     });
     

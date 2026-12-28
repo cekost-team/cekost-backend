@@ -88,7 +88,7 @@ exports.summary = async (req, res) => {
     });
     const prevPemasukan = prevPayments.reduce((sum, payment) => sum + payment.nominal, 0);
     const prevPeriodLabel = period.length === 4
-      ? String(prevStart.getFullYear())
+      ? `Tahun ${prevStart.getFullYear()}`
       : new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(prevStart);
     const growthPercent = prevPemasukan > 0
       ? Math.round(((totalPemasukan - prevPemasukan) / prevPemasukan) * 1000) / 10
