@@ -2,6 +2,7 @@ const Invoice = require('../models/Invoice');
 const Payment = require('../models/Payment');
 const Room = require('../models/Room');
 const Tenant = require('../models/Tenant');
+const { batalkanTagihanPenghuniPindah } = require('../services/aktivasiPenghuni');
 
 const statusFrontend = (status) => status === 'belum bayar' ? 'belum_bayar' : status === 'VERIFYING' ? 'belum_bayar' : status;
 
@@ -15,7 +16,8 @@ const toFrontendInvoice = async (invoice) => {
   const terbayar = invoice.jumlahTerbayar || 0;
   const jumlah = invoice.nominal || 0;
   let status = statusFrontend(invoice.status);
-  if (terbayar >= jumlah) status = 'lunas';
+  if (invoice.status === 'dibatalkan') status = 'dibatalkan';
+  else if (terbayar >= jumlah) status = 'lunas';
   else if (new Date(invoice.jatuhTempo) < new Date()) status = 'telat';
   else if (terbayar > 0) status = 'sebagian';
 
@@ -32,7 +34,7 @@ const toFrontendInvoice = async (invoice) => {
     jumlah,
     jatuhTempo: invoice.jatuhTempo?.toISOString().slice(0, 10),
     terbayar,
-    sisa: Math.max(0, jumlah - terbayar),
+    sisa: invoice.status === 'dibatalkan' ? 0 : Math.max(0, jumlah - terbayar),
     status,
     jenis: 'otomatis',
     keterangan: '',
@@ -51,6 +53,9 @@ exports.getInvoices = async (req, res) => {
     if (req.query.period) filter.periode = req.query.period;
     const roomIds = await require('../models/Room').find({ ownerId: req.user._id }).distinct('_id');
     filter.roomId = { $in: roomIds };
+    // Tagihan belum bayar milik penghuni yang sudah pindah dibatalkan,
+    // termasuk data lama sebelum aturan check-out ini ada.
+    await batalkanTagihanPenghuniPindah(roomIds);
     const invoices = await Invoice.find(filter).sort({ periode: -1, createdAt: -1 });
     res.json({ success: true, message: 'Daftar tagihan berhasil dimuat', data: await Promise.all(invoices.map(toFrontendInvoice)) });
   } catch (error) {
@@ -81,7 +86,7 @@ exports.getInvoice = async (req, res) => {
 exports.getMyInvoices = async (req, res) => {
   try {
     const Tenant = require('../models/Tenant');
-    const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' });
+    const tenant = await Tenant.findOne({ userId: req.user._id, status: { $in: ['aktif', 'menunggu'] } });
     if (!tenant) return res.status(404).json({ success: false, message: 'Data penghuni tidak ditemukan' });
     const invoices = await Invoice.find({ tenantId: tenant._id }).sort({ periode: -1 });
     res.json({ success: true, message: 'Daftar tagihan penghuni berhasil dimuat', data: await Promise.all(invoices.map(toFrontendInvoice)) });

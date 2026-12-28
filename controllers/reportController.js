@@ -3,6 +3,7 @@ const Invoice = require('../models/Invoice');
 const Payment = require('../models/Payment');
 const Expense = require('../models/Expense');
 const Tenant = require('../models/Tenant');
+const { batalkanTagihanPenghuniPindah } = require('../services/aktivasiPenghuni');
 
 const monthRange = (period) => {
   if (/^\d{4}-\d{2}$/.test(period || '')) {
@@ -19,6 +20,7 @@ exports.summary = async (req, res) => {
     const { start, end } = monthRange(period);
     const rooms = await Room.find({ ownerId: req.user._id });
     const roomIds = rooms.map((room) => room._id);
+    await batalkanTagihanPenghuniPindah(roomIds);
     const invoices = await Invoice.find({ roomId: { $in: roomIds } });
     const payments = await Payment.find({
       invoiceId: { $in: invoices.map((invoice) => invoice._id) },
@@ -30,9 +32,10 @@ exports.summary = async (req, res) => {
     const totalPengeluaran = expenses.reduce((sum, expense) => sum + expense.nominal, 0);
     const occupiedRooms = rooms.filter((room) => room.status === 'terisi').length;
     const periodInvoices = invoices.filter((invoice) =>
-      period.length === 4
+      invoice.status !== 'dibatalkan' &&
+      (period.length === 4
         ? invoice.periode.startsWith(period)
-        : invoice.periode === period
+        : invoice.periode === period)
     );
     const collectibility = {
       totalCount: periodInvoices.length,
@@ -84,7 +87,9 @@ exports.summary = async (req, res) => {
       tanggalBayar: { $gte: prevStart, $lt: start }
     });
     const prevPemasukan = prevPayments.reduce((sum, payment) => sum + payment.nominal, 0);
-    const prevPeriodLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(prevStart);
+    const prevPeriodLabel = period.length === 4
+      ? String(prevStart.getFullYear())
+      : new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(prevStart);
     const growthPercent = prevPemasukan > 0
       ? Math.round(((totalPemasukan - prevPemasukan) / prevPemasukan) * 1000) / 10
       : null;
@@ -96,6 +101,7 @@ exports.summary = async (req, res) => {
         totalPemasukan,
         paymentCount: payments.length,
         prevPemasukan,
+        prevPaymentCount: prevPayments.length,
         prevPeriodLabel,
         growthPercent,
         totalPengeluaran,
@@ -143,12 +149,14 @@ exports.occupancy = async (req, res, next) => {
   const rooms = await Room.find({ ownerId: req.user._id });
   const occupied = rooms.filter((room) => room.status === 'terisi');
   const available = rooms.filter((room) => room.status === 'tersedia');
+  const reserved = rooms.filter((room) => room.status === 'dipesan');
   const repair = rooms.filter((room) => room.status === 'perbaikan');
   res.json({ success: true, data: {
     period: req.query.period,
     totalRooms: rooms.length,
     occupiedCount: occupied.length,
     availableCount: available.length,
+    reservedCount: reserved.length,
     repairCount: repair.length,
     occupancyPct: rooms.length ? Math.round(occupied.length / rooms.length * 100) : 0,
     availablePct: rooms.length ? Math.round(available.length / rooms.length * 100) : 0,
@@ -227,7 +235,7 @@ exports.deleteExpense = async (req, res) => {
 
 exports.tenantDashboard = async (req, res, next) => {
   try {
-  const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' })
+  const tenant = await Tenant.findOne({ userId: req.user._id, status: { $in: ['aktif', 'menunggu'] } })
     .populate({
       path: 'roomId',
       populate: {

@@ -9,6 +9,7 @@ const Room = require('../models/Room');
 const { uploadDirectory } = require('../middlewares/paymentProofUpload');
 const { inspectReceipt } = require('../services/paymentOcr');
 const { sendToOwner } = require('../services/paymentEvents');
+const { aktifkanPenghuniBilaLunas } = require('../services/aktivasiPenghuni');
 const PROOF_SIGNATURES = {
   'image/jpeg': (buffer) => buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
   'image/png': (buffer) => buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
@@ -35,6 +36,7 @@ async function removeUploadedFile(filePath) {
 }
 
 const calculateInvoiceStatus = (invoice) => {
+  if (invoice.status === 'dibatalkan') return 'dibatalkan';
   if (invoice.jumlahTerbayar >= invoice.nominal) return 'lunas';
   if (invoice.jumlahTerbayar > 0) {
     return new Date() > invoice.jatuhTempo ? 'telat' : 'sebagian';
@@ -60,6 +62,9 @@ const createPayment = async (req, res) => {
     const ownedRoom = await Room.findOne({ _id: invoice.roomId, ownerId: req.user._id }).select('_id');
     if (!ownedRoom) {
       return res.status(404).json({ success: false, message: 'Tagihan tidak ditemukan' });
+    }
+    if (invoice.status === 'dibatalkan') {
+      return res.status(400).json({ success: false, message: 'Tagihan ini sudah dibatalkan karena penghuni check-out.' });
     }
     const tanggal = new Date(tanggalBayar);
     if (!tanggalBayar || Number.isNaN(tanggal.getTime()) || tanggal > new Date()) {
@@ -122,10 +127,15 @@ const createPayment = async (req, res) => {
       newPayment.save(),
       invoice.save()
     ]);
+    // Pembayaran terverifikasi yang melunasi tagihan pertama mengaktifkan
+    // penghuni menunggu dan mengubah kamar dipesan menjadi terisi.
+    const penghuniDiaktifkan = await aktifkanPenghuniBilaLunas(invoice);
 
     res.status(201).json({
       success: true,
-      message: 'Pembayaran berhasil dicatat',
+      message: penghuniDiaktifkan
+        ? 'Pembayaran berhasil dicatat. Penghuni sekarang Aktif dan kamarnya Terisi.'
+        : 'Pembayaran berhasil dicatat',
       data: {
         pembayaran: newPayment,
         statusTagihanSekarang: invoice.status,
@@ -147,7 +157,7 @@ const submitPaymentProof = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Pilih gambar bukti pembayaran terlebih dahulu.' });
     }
 
-    const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' });
+    const tenant = await Tenant.findOne({ userId: req.user._id, status: { $in: ['aktif', 'menunggu'] } });
     if (!tenant) {
       return res.status(404).json({ success: false, message: 'Data penghuni aktif tidak ditemukan.' });
     }
@@ -387,7 +397,7 @@ const getPaymentProof = async (req, res) => {
 
 const getMyPaymentSubmissions = async (req, res) => {
   try {
-    const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' });
+    const tenant = await Tenant.findOne({ userId: req.user._id, status: { $in: ['aktif', 'menunggu'] } });
     if (!tenant) {
       return res.status(404).json({ success: false, message: 'Data penghuni tidak ditemukan.' });
     }
@@ -479,9 +489,18 @@ const reviewPaymentProof = async (req, res) => {
       };
     });
 
+    let penghuniDiaktifkan = false;
+    if (decision === 'approve') {
+      const invoiceLunas = await Invoice.findById(result.invoiceId);
+      penghuniDiaktifkan = await aktifkanPenghuniBilaLunas(invoiceLunas);
+    }
     res.json({
       success: true,
-      message: decision === 'approve' ? 'Pembayaran disetujui dan dicatat.' : 'Bukti pembayaran ditolak.',
+      message: decision === 'approve'
+        ? penghuniDiaktifkan
+          ? 'Pembayaran disetujui. Penghuni sekarang Aktif dan kamarnya Terisi.'
+          : 'Pembayaran disetujui dan dicatat.'
+        : 'Bukti pembayaran ditolak.',
       data: result
     });
   } catch (error) {

@@ -6,11 +6,12 @@ const Payment = require('../models/Payment');
 const User = require('../models/User');
 const bcrypt = require('bcryptjs');
 const { jatuhTempoPertama, periodeDari } = require('../services/jatuhTempo');
+const { batalkanTagihanBelumLunas } = require('../services/aktivasiPenghuni');
 
 const toFrontendTenant = async (tenant) => {
   await tenant.populate('roomId');
   const room = tenant.roomId;
-  const latest = (await Invoice.findOne({ tenantId: tenant._id, $expr: { $lt: ['$jumlahTerbayar', '$nominal'] } }).sort({ periode: 1 }))
+  const latest = (await Invoice.findOne({ tenantId: tenant._id, status: { $ne: 'dibatalkan' }, $expr: { $lt: ['$jumlahTerbayar', '$nominal'] } }).sort({ periode: 1 }))
     || (await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: -1 }));
   const statusMap = { 'belum bayar': 'belum_bayar', lunas: 'lunas', sebagian: 'sebagian', telat: 'telat' };
   const akun = tenant.userId ? await User.findById(tenant.userId).select('email').lean() : null;
@@ -97,6 +98,20 @@ exports.createTenant = async (req, res) => {
         error.statusCode = 400;
         throw error;
       }
+      if (room.status === 'dipesan') {
+        const error = new Error('Kamar sedang dipesan penghuni yang menunggu pembayaran pertama');
+        error.statusCode = 400;
+        throw error;
+      }
+      const penghuniBerjalan = await Tenant.exists({
+        roomId: room._id,
+        status: { $in: ['aktif', 'menunggu'] },
+      }).session(session);
+      if (penghuniBerjalan) {
+        const error = new Error('Kamar sudah ditempati atau dipesan penghuni lain');
+        error.statusCode = 409;
+        throw error;
+      }
       if (room.status === 'perbaikan') {
         const error = new Error('Kamar sedang dalam perbaikan dan belum bisa dihuni');
         error.statusCode = 400;
@@ -149,6 +164,11 @@ exports.createTenant = async (req, res) => {
         userId = user._id;
       }
 
+      // Aturan wajib bayar dulu adalah penghalang, bukan peringatan:
+      // tanpa pembayaran pertama yang diterima, penghuni berstatus
+      // 'menunggu' dan kamar 'dipesan' (belum Aktif, belum Terisi)
+      // sampai pembayaran terverifikasi melunasi tagihan pertama.
+      const pembayaranPertamaDiterima = req.body.pembayaranPertamaSudahDiterima === true;
       const hargaSewa = Number(req.body.hargaSewa);
       [tenant] = await Tenant.create([{
         userId,
@@ -160,10 +180,10 @@ exports.createTenant = async (req, res) => {
         deposit: Math.max(0, Number(req.body.deposit) || 0),
         hargaSewa: Number.isFinite(hargaSewa) && hargaSewa > 0 ? hargaSewa : undefined,
         catatan: String(req.body.catatan || '').trim().slice(0, 500),
-        status: 'aktif'
+        status: pembayaranPertamaDiterima ? 'aktif' : 'menunggu'
       }], { session });
 
-      room.status = 'terisi';
+      room.status = pembayaranPertamaDiterima ? 'terisi' : 'dipesan';
       await room.save({ session });
 
       // Tagihan pertama langsung terbit untuk periode tanggal masuk,
@@ -175,7 +195,6 @@ exports.createTenant = async (req, res) => {
       // Tagihan hanya lunas (dan pemasukan hanya tercatat) bila pemilik
       // secara eksplisit menandai pembayaran pertama sudah diterima;
       // tanpa itu tagihan terbit belum bayar, bukan pembayaran hantu.
-      const pembayaranPertamaDiterima = req.body.pembayaranPertamaSudahDiterima === true;
       const metodePembayaranPertama = ['Tunai', 'Transfer bank', 'QRIS', 'Dompet digital']
         .includes(req.body.metodePembayaranPertama)
         ? req.body.metodePembayaranPertama
@@ -204,7 +223,13 @@ exports.createTenant = async (req, res) => {
         }], { session });
       }
     });
-    res.status(201).json({ success: true, message: 'Penghuni baru berhasil ditambahkan', data: await toFrontendTenant(tenant) });
+    res.status(201).json({
+      success: true,
+      message: tenant.status === 'menunggu'
+        ? 'Penghuni tercatat menunggu pembayaran pertama. Status menjadi Aktif dan kamar Terisi setelah pembayaran terverifikasi.'
+        : 'Penghuni baru berhasil ditambahkan',
+      data: await toFrontendTenant(tenant),
+    });
   } catch (error) {
     const statusCode = error.statusCode || (error.code === 11000 ? 409 : 400);
     res.status(statusCode).json({ success: false, message: error.message });
@@ -237,19 +262,20 @@ exports.updateTenant = async (req, res) => {
       const targetRoom = await Room.findOne({ _id: targetRoomId, ownerId: req.user._id });
       if (!targetRoom) return res.status(404).json({ success: false, message: 'Kamar tujuan tidak ditemukan' });
       if (targetRoom.status === 'terisi') return res.status(400).json({ success: false, message: 'Kamar tujuan sudah terisi' });
+      if (targetRoom.status === 'dipesan') return res.status(400).json({ success: false, message: 'Kamar tujuan sedang dipesan penghuni yang menunggu pembayaran' });
       if (targetRoom.status === 'perbaikan') return res.status(400).json({ success: false, message: 'Kamar tujuan sedang dalam perbaikan' });
       const oldRoom = tenant.roomId;
       tenant.roomId = targetRoom._id;
       // Tagihan belum lunas ikut pindah ke kamar baru, tidak tertinggal di kamar lama.
       await Invoice.updateMany(
-        { tenantId: tenant._id, status: { $ne: 'lunas' } },
+        { tenantId: tenant._id, status: { $nin: ['lunas', 'dibatalkan'] } },
         { $set: { roomId: targetRoom._id } }
       );
-      if (tenant.status === 'aktif') {
-        targetRoom.status = 'terisi';
+      if (tenant.status === 'aktif' || tenant.status === 'menunggu') {
+        targetRoom.status = tenant.status === 'aktif' ? 'terisi' : 'dipesan';
         await targetRoom.save();
         if (oldRoom) {
-          const stillOccupied = await Tenant.exists({ roomId: oldRoom._id, status: 'aktif', _id: { $ne: tenant._id } });
+          const stillOccupied = await Tenant.exists({ roomId: oldRoom._id, status: { $in: ['aktif', 'menunggu'] }, _id: { $ne: tenant._id } });
           if (!stillOccupied) {
             oldRoom.status = 'tersedia';
             await oldRoom.save();
@@ -297,17 +323,34 @@ exports.updateTenant = async (req, res) => {
     // diam-diam diabaikan sampai status balik lagi ke 'aktif'.
     if (req.body.status !== undefined) {
       const statusBaru = req.body.status === 'keluar' ? 'pindah' : req.body.status;
-      if (!['aktif', 'pindah'].includes(statusBaru)) {
+      if (!['aktif', 'menunggu', 'pindah'].includes(statusBaru)) {
         return res.status(400).json({ success: false, message: 'Status penghuni tidak valid' });
+      }
+      // Penghalang bayar dulu: penghuni menunggu tidak bisa dijadikan
+      // Aktif manual sebelum tagihan pertamanya lunas terverifikasi.
+      if (tenant.status === 'menunggu' && statusBaru === 'aktif') {
+        const tagihanPertama = await Invoice.findOne({ tenantId: tenant._id }).sort({ periode: 1, createdAt: 1 });
+        if (!tagihanPertama || tagihanPertama.jumlahTerbayar < tagihanPertama.nominal) {
+          return res.status(400).json({
+            success: false,
+            message: 'Penghuni belum bisa Aktif: pembayaran pertama belum lunas terverifikasi. Catat atau verifikasi pembayarannya dulu.',
+          });
+        }
       }
       const statusBerubah = statusBaru !== tenant.status;
       tenant.status = statusBaru;
+      if (statusBaru === 'pindah' && statusBerubah) {
+        await batalkanTagihanBelumLunas(tenant._id);
+      }
       const room = await Room.findById(tenant.roomId);
       if (room) {
         if (tenant.status === 'pindah') {
           if (statusBerubah || !tenant.tanggalKeluar) tenant.tanggalKeluar = new Date();
-          const stillOccupied = await Tenant.exists({ roomId: room._id, status: 'aktif', _id: { $ne: tenant._id } });
-          if (!stillOccupied && room.status === 'terisi') room.status = 'tersedia';
+          const stillOccupied = await Tenant.exists({ roomId: room._id, status: { $in: ['aktif', 'menunggu'] }, _id: { $ne: tenant._id } });
+          if (!stillOccupied && ['terisi', 'dipesan'].includes(room.status)) room.status = 'tersedia';
+        } else if (tenant.status === 'menunggu') {
+          tenant.tanggalKeluar = undefined;
+          room.status = 'dipesan';
         } else {
           tenant.tanggalKeluar = undefined;
           room.status = 'terisi';
@@ -340,14 +383,23 @@ exports.checkoutTenant = async (req, res) => {
     tenant.status = 'pindah';
     tenant.tanggalKeluar = tanggalKeluar;
     await tenant.save();
+    // Tagihan yang belum lunas ikut dibatalkan: tidak dihitung di total
+    // dan namanya hilang dari Perlu Ditagih.
+    const tagihanDibatalkan = await batalkanTagihanBelumLunas(tenant._id);
     if (tenant.roomId) {
-      const stillOccupied = await Tenant.exists({ roomId: tenant.roomId._id, status: 'aktif', _id: { $ne: tenant._id } });
-      if (!stillOccupied && tenant.roomId.status === 'terisi') {
+      const stillOccupied = await Tenant.exists({ roomId: tenant.roomId._id, status: { $in: ['aktif', 'menunggu'] }, _id: { $ne: tenant._id } });
+      if (!stillOccupied && ['terisi', 'dipesan'].includes(tenant.roomId.status)) {
         tenant.roomId.status = 'tersedia';
         await tenant.roomId.save();
       }
     }
-    res.json({ success: true, message: `Penghuni ${tenant.namaLengkap} berhasil check-out`, data: await toFrontendTenant(tenant) });
+    res.json({
+      success: true,
+      message: tagihanDibatalkan
+        ? `Penghuni ${tenant.namaLengkap} berhasil check-out. ${tagihanDibatalkan} tagihan belum bayar dibatalkan.`
+        : `Penghuni ${tenant.namaLengkap} berhasil check-out`,
+      data: await toFrontendTenant(tenant),
+    });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
   }
@@ -374,6 +426,7 @@ exports.deleteTenant = async (req, res) => {
         throw error;
       }
       namaPenghuni = tenant.namaLengkap;
+      const kamarDipesan = tenant.status === 'menunggu' ? tenant.roomId : null;
       const invoices = await Invoice.find({ tenantId: tenant._id }).select('_id').session(session);
       await Payment.deleteMany({
         $or: [{ tenantId: tenant._id }, { invoiceId: { $in: invoices.map((invoice) => invoice._id) } }]
@@ -383,6 +436,10 @@ exports.deleteTenant = async (req, res) => {
         await User.deleteOne({ _id: tenant.userId, role: 'penghuni' }).session(session);
       }
       await Tenant.deleteOne({ _id: tenant._id }).session(session);
+      if (kamarDipesan && kamarDipesan.status === 'dipesan') {
+        kamarDipesan.status = 'tersedia';
+        await kamarDipesan.save({ session });
+      }
     });
     res.json({ success: true, message: `Data penghuni ${namaPenghuni} beserta tagihan dan pembayarannya berhasil dihapus` });
   } catch (error) {
@@ -394,7 +451,7 @@ exports.deleteTenant = async (req, res) => {
 
 exports.getMyTenant = async (req, res) => {
   try {
-    const tenant = await Tenant.findOne({ userId: req.user._id, status: 'aktif' }).populate('roomId');
+    const tenant = await Tenant.findOne({ userId: req.user._id, status: { $in: ['aktif', 'menunggu'] } }).populate('roomId');
     if (!tenant) return res.status(404).json({ success: false, message: 'Data penghuni tidak ditemukan' });
     res.json({ success: true, message: 'Data penghuni berhasil dimuat', data: await toFrontendTenant(tenant) });
   } catch (error) {

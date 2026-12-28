@@ -15,7 +15,7 @@ const tenantSchema = new mongoose.Schema({
     catatan: { type: String, trim: true, maxlength: 500 },
     status: { 
         type: String, 
-        enum: ['aktif', 'pindah'], 
+        enum: ['aktif', 'menunggu', 'pindah'], 
         default: 'aktif' 
     }
 }, { timestamps: true });

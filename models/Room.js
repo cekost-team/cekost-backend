@@ -19,7 +19,7 @@ const roomSchema = new mongoose.Schema({
     fasilitas: { type: [facilitySchema], default: [] },
     status: { 
         type: String, 
-        enum: ['tersedia', 'terisi', 'perbaikan'], 
+        enum: ['tersedia', 'dipesan', 'terisi', 'perbaikan'], 
         default: 'tersedia' 
     },
     catatan: { type: String },

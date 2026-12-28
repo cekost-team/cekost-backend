@@ -44,7 +44,7 @@ const calculateMonthlyRent = (baseRent, utilitas, facilities) =>
   facilities.reduce((total, facility) => total + facility.extraPrice, 0);
 
 const toFrontendRoom = async (room) => {
-  const tenant = await Tenant.findOne({ roomId: room._id, status: 'aktif' });
+  const tenant = await Tenant.findOne({ roomId: room._id, status: { $in: ['aktif', 'menunggu'] } });
   return {
     id: room._id,
     nomor: room.nomorKamar,
@@ -131,10 +131,11 @@ exports.updateRoom = async (req, res) => {
     if (req.body.photos !== undefined) room.photos = normalizePhotos(req.body.photos);
 
     // Kamar yang masih dihuni tidak boleh diubah jadi tersedia/perbaikan.
-    const activeTenant = await Tenant.findOne({ roomId: room._id, status: 'aktif' });
+    const activeTenant = await Tenant.findOne({ roomId: room._id, status: { $in: ['aktif', 'menunggu'] } });
     if (activeTenant) {
-      room.status = 'terisi';
-    } else if (room.status === 'terisi') {
+      // Kamar penghuni menunggu tetap dipesan, belum terisi.
+      room.status = activeTenant.status === 'menunggu' ? 'dipesan' : 'terisi';
+    } else if (room.status === 'terisi' || room.status === 'dipesan') {
       room.status = 'tersedia';
     }
 
@@ -155,7 +156,8 @@ exports.deleteRoom = async (req, res) => {
     const room = await Room.findOne({ _id: req.params.id, ownerId: req.user._id });
     if (!room) return res.status(404).json({ success: false, message: 'Kamar tidak ditemukan' });
     if (room.status === 'terisi') return res.status(400).json({ success: false, message: 'Kamar yang sedang terisi tidak dapat dihapus' });
-    const activeTenant = await Tenant.findOne({ roomId: room._id, status: 'aktif' });
+    if (room.status === 'dipesan') return res.status(400).json({ success: false, message: 'Kamar sedang dipesan penghuni yang menunggu pembayaran dan tidak dapat dihapus' });
+    const activeTenant = await Tenant.findOne({ roomId: room._id, status: { $in: ['aktif', 'menunggu'] } });
     if (activeTenant) return res.status(400).json({ success: false, message: 'Kamar masih dihuni penghuni aktif dan tidak dapat dihapus' });
     const Invoice = require('../models/Invoice');
     if (await Invoice.exists({ roomId: room._id })) {

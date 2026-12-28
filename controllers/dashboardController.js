@@ -2,6 +2,7 @@ const Room = require('../models/Room');
 const Invoice = require('../models/Invoice');
 const Payment = require('../models/Payment');
 const Tenant = require('../models/Tenant');
+const { batalkanTagihanPenghuniPindah } = require('../services/aktivasiPenghuni');
 
 const monthRange = (period) => {
   if (/^\d{4}-\d{2}$/.test(period || '')) {
@@ -24,11 +25,12 @@ exports.getSummary = async (req, res) => {
     
     const rooms = await Room.find({ ownerId: req.user._id }).lean();
     const roomIds = rooms.map((room) => room._id);
+    await batalkanTagihanPenghuniPindah(roomIds);
     const roomMap = new Map(rooms.map((room) => [room._id.toString(), room]));
     
     const tenants = await Tenant.find({ roomId: { $in: roomIds } }).lean();
     const tenantById = new Map(tenants.map((tenant) => [tenant._id.toString(), tenant]));
-    const tenantMap = new Map(tenants.filter((t) => t.status === 'aktif').map((tenant) => [tenant.roomId?.toString(), tenant]));
+    const tenantMap = new Map(tenants.filter((t) => ['aktif', 'menunggu'].includes(t.status)).map((tenant) => [tenant.roomId?.toString(), tenant]));
     
     const invoices = await Invoice.find({ roomId: { $in: roomIds } }).lean();
     const currentMonthInvoices = invoices.filter(inv => 
@@ -53,6 +55,7 @@ exports.getSummary = async (req, res) => {
     
     // Urgent invoices (overdue or partial)
     const getInvoiceStatus = (invoice) => {
+      if (invoice.status === 'dibatalkan') return 'dibatalkan';
       if (invoice.jumlahTerbayar >= invoice.nominal) return 'lunas';
       if (new Date(invoice.jatuhTempo) < new Date()) return 'telat';
       if (invoice.jumlahTerbayar > 0) return 'sebagian';
@@ -64,7 +67,9 @@ exports.getSummary = async (req, res) => {
         const tenant = tenantById.get(inv.tenantId?.toString()) || tenantMap.get(inv.roomId?.toString());
         const room = roomMap.get(inv.roomId?.toString());
         const status = getInvoiceStatus(inv);
-        if (status === 'lunas') return null;
+        if (status === 'lunas' || status === 'dibatalkan') return null;
+        // Penghuni yang sudah pindah tidak ditagih lagi.
+        if (tenant?.status === 'pindah') return null;
         return {
           id: inv._id,
           tenantName: tenant?.namaLengkap || '-',
